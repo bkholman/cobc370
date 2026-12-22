@@ -54,6 +54,11 @@ test: cobc370
 	@grep -q 'not on its boundary' $(T)/ucomp.asm || (echo "UCOMP still uses LH on an odd offset"; exit 1)
 	@echo "--- BLANK WHEN ZERO skips the UNPK when the value is zero ---"
 	@grep -q 'then spaces' $(T)/bwzdisp.asm || (echo "BWZDISP missing space fill"; exit 1)
+	@echo "--- unsigned DISPLAY integers compare to text as character data ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/mixedcmp.cbl -o "$$f" && \
+	 grep -q "CL2'3 '" "$$f" && \
+	 grep -q 'CLC .*spaces against the literal' "$$f"
 	@echo "--- a D in column 7 is a comment ---"
 	@! grep -q "DEBUG" $(T)/dline.asm || (echo "DLINE compiled a debugging line"; exit 1)
 	@echo "--- a 40-character MOVE literal is stored whole ---"
@@ -67,7 +72,7 @@ test: cobc370
 	@# stale because the next slice implemented the very thing it tested.
 	@for t in bad-undeclared bad-verb bad-duplicate bad-ambiguous bad-vspace \
 	         bad-valoccurs bad-occurs01 bad-addlit \
-	         bad-mergein bad-merge1 bad-mergerel bad-mergekey \
+	         bad-mergein bad-merge1 bad-mergerel bad-mergekey bad-mixfrac \
 	         bad-seglimit bad-onident bad-transform bad-segalter bad-reserved bad-longlit; do \
 	   if ./cobc370 $(T)/$$t.cbl -o /dev/null >/dev/null 2>&1; then \
 	     echo "  $$t ACCEPTED -- it should have been rejected"; exit 1; \
