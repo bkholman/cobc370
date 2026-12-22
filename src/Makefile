@@ -54,6 +54,16 @@ test: cobc370
 	@grep -q 'not on its boundary' $(T)/ucomp.asm || (echo "UCOMP still uses LH on an odd offset"; exit 1)
 	@echo "--- BLANK WHEN ZERO skips the UNPK when the value is zero ---"
 	@grep -q 'then spaces' $(T)/bwzdisp.asm || (echo "BWZDISP missing space fill"; exit 1)
+	@echo "--- check unsigned DISPLAY text before numeric editing ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/alphaedit.cbl -o "$$f" && \
+	 grep -q 'TRT *0(6,7),CLSNUM' "$$f" && \
+	 grep -q 'PACK *PWK1(16),0(6,7)' "$$f" && \
+	 grep -q 'PACK *PWK1(16),0(16,7)' "$$f" && \
+	 grep -q 'ZAP .*invalid unsigned text: edited zero' "$$f"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/alphaeditwidth.cbl -o /dev/null 2>"$$f"; \
+	 rc=$$?; test $$rc -eq 12 && grep -q '1 to 16 digit positions' "$$f"
 	@echo "--- a D in column 7 is a comment ---"
 	@! grep -q "DEBUG" $(T)/dline.asm || (echo "DLINE compiled a debugging line"; exit 1)
 	@echo "--- a 40-character MOVE literal is stored whole ---"

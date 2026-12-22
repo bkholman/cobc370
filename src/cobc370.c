@@ -11879,6 +11879,37 @@ static void emit_move(const Sym *d, Node *dsub, const Sym *sv, Node *ssub)
             return;
         }
     }
+    if (sv->is_alpha && !sv->is_group && !sv->is_alphabetic && !sv->edited
+        && (ssub || !var_len(sv)) && d->edited) {
+        int digits = ssub ? sv->elem : sv->bytes;
+        if (digits < 1 || digits > 16)
+            die("an alphanumeric source for numeric editing must contain 1 to 16 digit positions");
+        /* ANSI-74 II-75 treats this sender as an unsigned integer. Check
+         * for EBCDIC digits before PACK can interpret unrelated bytes as
+         * numbers or load an invalid packed sign. Invalid digit strings
+         * are edited as zero; the original display bytes are only read. */
+        char b[128], f[64], invalid[16], edit[16];
+        snprintf(invalid, sizeof invalid, "L%04d", ++genlabel);
+        snprintf(edit, sizeof edit, "L%04d", ++genlabel);
+        need_class_table(CLS_DIGIT);
+        field_ref_m(sv, ssub, FR_RX, 0, 7, f, sizeof f);
+        snprintf(b, sizeof b, "7,%s", f);
+        asm_line("", "LA", b, "address of the source digit string");
+        snprintf(b, sizeof b, "0(%d,7),CLSNUM", digits);
+        /* TRT may change R1/R2. The source pointer stays in R7, and the
+         * destination is addressed later by the ordinary packed store. */
+        asm_line("", "TRT", b, "unsigned display digits only");
+        asm_line("", "BNZ", invalid, "invalid numeric text");
+        snprintf(b, sizeof b, "PWK1(16),0(%d,7)", digits);
+        asm_line("", "PACK", b, "unsigned display text -> packed");
+        asm_line("", "B", edit, "");
+        snprintf(b, sizeof b, "PWK1(16),%s+15(1)", intern_const("0"));
+        asm_line(invalid, "ZAP", b, "invalid unsigned text: edited zero");
+        asm_line(edit, "DS", "0H", "");
+        gen_rescale("PWK1", 0, d->scale);
+        gen_store(d, dsub, "PWK1");
+        return;
+    }
     if (sv->is_alpha || sv->is_group)
         die("MOVE of an alphanumeric item to a numeric one is legal but not "
             "implemented yet -- the characters would have to be packed");
