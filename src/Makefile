@@ -59,6 +59,12 @@ test: cobc370
 	@echo "--- a 40-character MOVE literal is stored whole ---"
 	@grep -q "CL40'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'" $(T)/movelit.asm \
 	    || (echo "MOVELIT constant truncated"; exit 1)
+	@echo "--- a MOVE pads past one MVC and past one displacement ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/movepad.cbl -o "$$f" && \
+	 grep -q '15,16.*number of 256-byte pieces' "$$f" && \
+	 grep -q '1(256,1),0(1).*propagate the space' "$$f" && \
+	 grep -q '1(1,1),0(1).*fill the last piece' "$$f"
 	@echo "--- bad input must be rejected, not silently accepted ---"
 	@# Assert a nonzero exit rather than matching wording, and use fixtures
 	@# that cannot become valid as coverage grows: an undeclared name and a
