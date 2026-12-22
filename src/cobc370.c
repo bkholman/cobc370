@@ -7670,7 +7670,8 @@ static const char *intern_mask(const unsigned char *pat, int len)
 }
 
 /* Halfword constants, for the element-size multiply. */
-static struct { char label[16]; int v; } hconsts[64];
+#define MAXHCONST 256
+static struct { char label[16]; int v; } hconsts[MAXHCONST];
 static int nhconst;
 
 static const char *intern_half(int v)
@@ -7683,7 +7684,7 @@ static const char *intern_half(int v)
         die("a table or element this large needs a fullword constant, which "
             "this path does not emit yet");
     for (int i = 0; i < nhconst; i++) if (hconsts[i].v == v) return hconsts[i].label;
-    if (nhconst >= 64) limit("too many halfword constants");
+    if (nhconst >= MAXHCONST) limit("too many halfword constants");
     snprintf(hconsts[nhconst].label, sizeof hconsts[nhconst].label, "H%04d", nhconst + 1);
     hconsts[nhconst].v = v;
     return hconsts[nhconst++].label;
