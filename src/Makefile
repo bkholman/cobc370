@@ -60,10 +60,18 @@ test: cobc370
 	 grep -q 'TRT *0(6,7),CLSNUM' "$$f" && \
 	 grep -q 'PACK *PWK1(16),0(6,7)' "$$f" && \
 	 grep -q 'PACK *PWK1(16),0(16,7)' "$$f" && \
-	 grep -q 'ZAP .*invalid unsigned text: edited zero' "$$f"
+	 grep -q 'ZAP .*invalid unsigned text: use zero' "$$f"
 	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
 	 ./cobc370 $(T)/alphaeditwidth.cbl -o /dev/null 2>"$$f"; \
 	 rc=$$?; test $$rc -eq 12 && grep -q '1 to 16 digit positions' "$$f"
+	@echo "--- unsigned digit strings MOVE to a fitting signed fullword ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/alphacomp.cbl -o "$$f" && \
+	 grep -q 'TRT *0(9,7),CLSNUM' "$$f" && \
+	 grep -q 'CVB *2,DWK.*packed -> binary' "$$f"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/alphacompwidth.cbl -o /dev/null 2>"$$f"; \
+	 rc=$$?; test $$rc -eq 12 && grep -q 'alphanumeric item to a numeric one' "$$f"
 	@echo "--- a D in column 7 is a comment ---"
 	@! grep -q "DEBUG" $(T)/dline.asm || (echo "DLINE compiled a debugging line"; exit 1)
 	@echo "--- a 40-character MOVE literal is stored whole ---"
