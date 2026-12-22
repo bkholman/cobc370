@@ -17178,7 +17178,6 @@ static void generate(void)
      * 8K, or 12K. Past that the assembler fails on every later reference
      * with no hint why; say so here instead, with the size (#36). The
      * estimate ignores alignment, hence the allowance. */
-    fprintf(stderr, "Sizing: halfwords=%d statements=%d constants=%ld\n", nhconst, nstmt, est_con);
     if (constants_size(est_con) > con_limit) {
         char m[200];
         snprintf(m, sizeof m, "the program's constants and work areas come to about %ld bytes; "
