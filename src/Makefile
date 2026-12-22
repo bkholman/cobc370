@@ -56,6 +56,12 @@ test: cobc370
 	@grep -q 'then spaces' $(T)/bwzdisp.asm || (echo "BWZDISP missing space fill"; exit 1)
 	@echo "--- a D in column 7 is a comment ---"
 	@! grep -q "DEBUG" $(T)/dline.asm || (echo "DLINE compiled a debugging line"; exit 1)
+	@echo "--- long alphanumeric pairs use CLCL with a space pad ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/longcmp.cbl -o "$$f" && \
+	 test "$$(grep -c 'CLCL *2,4' "$$f")" -eq 8 && \
+	 grep -q '5,257.*right length' "$$f" && \
+	 grep -q 'SLL *0,24.*pad byte' "$$f"
 	@echo "--- a 40-character MOVE literal is stored whole ---"
 	@grep -q "CL40'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'" $(T)/movelit.asm \
 	    || (echo "MOVELIT constant truncated"; exit 1)
