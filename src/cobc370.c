@@ -1065,10 +1065,27 @@ typedef struct {
     int  value_zero;    /* the VALUE was the figurative ZERO, not a numeric literal */
 } Sym;
 
-#define MAXSYM 1024
-static Sym syms[MAXSYM];
+#define MAXSYM 16384
+#define SYMS_PER_BLOCK 128
+static Sym *sym_blocks[MAXSYM / SYMS_PER_BLOCK];
 static int display_converts(const Sym *sy);
 static int nsym, wslen;
+
+/* Allocate on first use. Parsing can retain a pointer to an existing symbol
+ * while discovering a generated one, so the entries must never move. */
+static void reserve_symbol(void)
+{
+    if (nsym >= MAXSYM) limit("too many data items");
+    int block = nsym / SYMS_PER_BLOCK;
+    if (sym_blocks[block]) return;
+    sym_blocks[block] = calloc(SYMS_PER_BLOCK, sizeof *sym_blocks[block]);
+    if (!sym_blocks[block]) limit("not enough storage for data items");
+}
+
+static Sym *symbol_at(int index)
+{
+    return &sym_blocks[index / SYMS_PER_BLOCK][index % SYMS_PER_BLOCK];
+}
 
 /* The innermost REDEFINES still open on the group stack, or -1. A redefinition
  * inside a redefining group is bounded by the inner one; when that closes, the
@@ -1076,14 +1093,14 @@ static int nsym, wslen;
 static int enclosing_cap(const int *stack, int sp)
 {
     for (int k = sp - 1; k >= 0; k--)
-        if (syms[stack[k]].redef_cap >= 0) return syms[stack[k]].redef_cap;
+        if (symbol_at(stack[k])->redef_cap >= 0) return symbol_at(stack[k])->redef_cap;
     return -1;
 }
 
 /* Close the innermost open group: its size is what the cursor walked over. */
 static void close_group(int *cursor, const int *stack, int *sp)
 {
-    Sym *g = &syms[stack[--*sp]];
+    Sym *g = symbol_at(stack[--*sp]);
     g->elem = *cursor - g->offset;
     if (g->occurs > 0) { g->bytes = g->elem * g->occurs; *cursor = g->offset + g->bytes; }
     else g->bytes = g->elem;
@@ -1604,7 +1621,7 @@ static int is_subprogram;
 
 static int lookup(const char *n)
 {
-    for (int i = 0; i < nsym; i++) if (!strcmp(syms[i].name, n)) return i;
+    for (int i = 0; i < nsym; i++) if (!strcmp(symbol_at(i)->name, n)) return i;
     return -1;
 }
 
@@ -1741,8 +1758,8 @@ static int need_sym(const char *n)
 
 static int has_ancestor(int i, const char *q)
 {
-    for (int p = syms[i].gparent; p >= 0; p = syms[p].gparent)
-        if (!strcmp(syms[p].name, q)) return 1;
+    for (int p = symbol_at(i)->gparent; p >= 0; p = symbol_at(p)->gparent)
+        if (!strcmp(symbol_at(p)->name, q)) return 1;
     return 0;
 }
 
@@ -1752,7 +1769,7 @@ static int resolve_sym_quiet(const char *name, char q[][31], int nq)
 {
     int found = -1, count = 0;
     for (int i = 0; i < nsym; i++) {
-        if (strcmp(syms[i].name, name)) continue;
+        if (strcmp(symbol_at(i)->name, name)) continue;
         int ok = 1;
         for (int k = 0; k < nq; k++) if (!has_ancestor(i, q[k])) { ok = 0; break; }
         if (!ok) continue;
@@ -1798,7 +1815,7 @@ static int resolve_sym(const char *name, char q[][31], int nq)
 {
     int found = -1, count = 0;
     for (int i = 0; i < nsym; i++) {
-        if (strcmp(syms[i].name, name)) continue;
+        if (strcmp(symbol_at(i)->name, name)) continue;
         int ok = 1;
         for (int k = 0; k < nq; k++) if (!has_ancestor(i, q[k])) { ok = 0; break; }
         if (!ok) continue;
@@ -2217,8 +2234,8 @@ static void parse_special_names(void)
             next();
             if (is("STATUS")) next();
             if (is("IS")) next();
-            if (nsym >= MAXSYM) limit("too many data items");
-            Sym *cn = &syms[nsym];
+            reserve_symbol();
+            Sym *cn = symbol_at(nsym);
             memset(cn, 0, sizeof *cn);
             cn->level = 88; cn->is_switch = 1; uses_switches = 1;
             cn->sw_bit = bit; cn->sw_on = on;
@@ -2325,8 +2342,8 @@ static int consume_quals(char q[][31]);
  * LINE-COUNTER; PAGE-COUNTER the program may alter. */
 static int make_counter(const char *name, int gparent)
 {
-    if (nsym >= MAXSYM) limit("too many data items");
-    Sym *sy = &syms[nsym];
+    reserve_symbol();
+    Sym *sy = symbol_at(nsym);
     memset(sy, 0, sizeof *sy);
     snprintf(sy->name, sizeof sy->name, "%s", name);
     snprintf(sy->label, sizeof sy->label, "D%04d", nsym);
@@ -2342,10 +2359,10 @@ static int make_counter(const char *name, int gparent)
  * through the ordinary MOVE path. Unnameable from COBOL. */
 static int make_control_clone(int src)
 {
-    if (nsym >= MAXSYM) limit("too many data items");
-    const Sym *o = &syms[src];
+    reserve_symbol();
+    const Sym *o = symbol_at(src);
     if (o->bytes > 256) die("a control data item may be at most 256 bytes here");
-    Sym *c = &syms[nsym];
+    Sym *c = symbol_at(nsym);
     *c = *o;
     snprintf(c->name, sizeof c->name, "*PRIOR");
     snprintf(c->label, sizeof c->label, "D%04d", nsym);
@@ -2386,8 +2403,8 @@ static void parse_report_section(void)
             next();
             Report *rp = &reports[cur_report];
             {
-                if (nsym >= MAXSYM) limit("too many data items");
-                Sym *g = &syms[nsym];
+                reserve_symbol();
+                Sym *g = symbol_at(nsym);
                 memset(g, 0, sizeof *g);
                 snprintf(g->name, sizeof g->name, "%s", rp->name);
                 snprintf(g->label, sizeof g->label, "D%04d", nsym);
@@ -2422,7 +2439,7 @@ static void parse_report_section(void)
                            && !is("LAST") && !is("FOOTING") && !is("CODE")) {
                         if (rp->nctl >= MAXCTL) limit("too many levels in the CONTROL clause");
                         int cs = consume_sym();
-                        const Sym *cy = &syms[cs];
+                        const Sym *cy = symbol_at(cs);
                         if (cy->occ_parent >= 0 || cy->occurs > 0)
                             die("a control data item may not be subscripted -- VIII 2.10.3(1)");
                         if (var_len(cy)) die("a control data item may not be of variable size -- VIII 2.10.3(3)");
@@ -2667,12 +2684,12 @@ static void parse_report_section(void)
             if (nm[0]) {
                 /* A named group is a qualifier for its sum counters:
                  * TOTAL OF DEPT-FOOT. A hidden group of no size does that. */
-                if (nsym >= MAXSYM) limit("too many data items");
-                Sym *gs = &syms[nsym];
+                reserve_symbol();
+                Sym *gs = symbol_at(nsym);
                 memset(gs, 0, sizeof *gs);
                 snprintf(gs->name, sizeof gs->name, "%s", nm);
                 snprintf(gs->label, sizeof gs->label, "D%04d", nsym);
-                gs->level = 2; gs->is_group = 1; gs->gparent = rp->lc_sym >= 0 ? syms[rp->lc_sym].gparent : -1;
+                gs->level = 2; gs->is_group = 1; gs->gparent = rp->lc_sym >= 0 ? symbol_at(rp->lc_sym)->gparent : -1;
                 gs->occ_parent = -1; gs->offset = wslen; gs->fd_file = -1;
                 g->name_sym = nsym++;
             } else g->name_sym = -1;
@@ -2719,17 +2736,17 @@ static void parse_report_section(void)
             if (!pic[0]) die("a SUM entry needs a PICTURE");
             if (src != -1 || litlen >= 0) die("a SUM entry takes neither SOURCE nor VALUE");
             if (nrsum >= MAXSUM) limit("too many sum counters");
-            if (nsym >= MAXSYM) limit("too many data items");
+            reserve_symbol();
             PicInfo pi;
             if (analyse_picture(pic, &pi) < 0) die(pi.err);
             if (pi.is_alpha || pi.digits == 0) die("a SUM entry's PICTURE must be numeric");
-            Sym *cs = &syms[nsym];
+            Sym *cs = symbol_at(nsym);
             memset(cs, 0, sizeof *cs);
             snprintf(cs->name, sizeof cs->name, "%s", nm[0] ? nm : "*SUM");
             snprintf(cs->label, sizeof cs->label, "D%04d", nsym);
             cs->level = 3; cs->occ_parent = -1; cs->fd_file = -1;
             cs->gparent = rgroups[cur_group].name_sym >= 0 ? rgroups[cur_group].name_sym
-                        : (rp->lc_sym >= 0 ? syms[rp->lc_sym].gparent : -1);
+                        : (rp->lc_sym >= 0 ? symbol_at(rp->lc_sym)->gparent : -1);
             cs->usage = U_COMP3; cs->digits = pi.digits; cs->scale = pi.scale; cs->is_signed = 1;
             cs->bytes = cs->elem = pi.digits / 2 + 1;
             cs->offset = wslen; wslen += cs->bytes;
@@ -2759,8 +2776,8 @@ static void parse_report_section(void)
             if (litlen >= 0) { memcpy(fl->lit, lit, (size_t)litlen + 1); fl->litlen = litlen; }
             /* The field becomes an ordinary hidden item, so SOURCE placement
                reuses the existing MOVE path, editing and all. */
-            if (nsym >= MAXSYM) limit("too many data items");
-            Sym *sy = &syms[nsym];
+            reserve_symbol();
+            Sym *sy = symbol_at(nsym);
             memset(sy, 0, sizeof *sy);
             snprintf(sy->label, sizeof sy->label, "D%04d", nsym);
             snprintf(sy->name, sizeof sy->name, "RPT%d", nrfield);
@@ -2830,7 +2847,7 @@ static void parse_report_section(void)
             char q[MAXQUAL][31]; int nq = 0;
             if (sm->op_qual[k][0]) { strcpy(q[0], sm->op_qual[k]); nq = 1; }
             sm->op_sym[k] = resolve_sym(sm->op_name[k], q, nq);
-            const Sym *o = &syms[sm->op_sym[k]];
+            const Sym *o = symbol_at(sm->op_sym[k]);
             if (o->is_alpha || o->is_group) die("a SUM operand must be numeric -- VIII 2.20.3(1)");
             int j; for (j = 0; j < nrsum; j++) if (rsums[j].sym == sm->op_sym[k]) break;
             if (j < nrsum) {
@@ -2866,9 +2883,9 @@ static void parse_report_section(void)
 static void make_curdate(int *cursor)
 {
     if (curdate_sym >= 0) return;
-    if (nsym >= MAXSYM) limit("too many data items");
+    reserve_symbol();
     uses_curdate = 1;
-    Sym *sy = &syms[nsym];
+    Sym *sy = symbol_at(nsym);
     memset(sy, 0, sizeof *sy);
     snprintf(sy->name, sizeof sy->name, "CURRENT-DATE");
     sy->gparent = sy->occ_parent = -1;
@@ -2896,8 +2913,8 @@ static void make_binreg(int *symvar, const char *name, const char *pic, int is_s
                         int bytes, int *cursor)
 {
     if (*symvar >= 0) return;
-    if (nsym >= MAXSYM) limit("too many data items");
-    Sym *sy = &syms[nsym];
+    reserve_symbol();
+    Sym *sy = symbol_at(nsym);
     memset(sy, 0, sizeof *sy);
     snprintf(sy->name, sizeof sy->name, "%s", name);
     snprintf(sy->label, sizeof sy->label, "D%04d", nsym);
@@ -2947,8 +2964,8 @@ static void make_sortregs(int *cursor)
 static void make_tod(int *cursor)
 {
     if (tod_sym >= 0) return;
-    if (nsym >= MAXSYM) limit("too many data items");
-    Sym *sy = &syms[nsym];
+    reserve_symbol();
+    Sym *sy = symbol_at(nsym);
     memset(sy, 0, sizeof *sy);
     snprintf(sy->name, sizeof sy->name, "TIME-OF-DAY");
     snprintf(sy->label, sizeof sy->label, "D%04d", nsym);
@@ -3026,7 +3043,7 @@ static void parse_data_division(void)
         if (is("LINKAGE")) {
             next(); expect("SECTION"); expect(".");
             while (sp > 0) {
-                Sym *g = &syms[stack[--sp]];
+                Sym *g = symbol_at(stack[--sp]);
                 g->elem = cursor - g->offset;
                 if (g->occurs > 0) { g->bytes = g->elem * g->occurs; cursor = g->offset + g->bytes; }
                 else g->bytes = g->elem;
@@ -3043,7 +3060,7 @@ static void parse_data_division(void)
             next(); expect("SECTION"); expect(".");
             if (in_linkage) die("the WORKING-STORAGE SECTION comes before the LINKAGE SECTION");
             while (sp > 0) {
-                Sym *g = &syms[stack[--sp]];
+                Sym *g = symbol_at(stack[--sp]);
                 g->elem = cursor - g->offset;
                 if (g->occurs > 0) { g->bytes = g->elem * g->occurs; cursor = g->offset + g->bytes; }
                 else g->bytes = g->elem;
@@ -3056,7 +3073,7 @@ static void parse_data_division(void)
         if (is("REPORT")) {
             next(); expect("SECTION"); expect(".");
             while (sp > 0) {
-                Sym *g = &syms[stack[--sp]];
+                Sym *g = symbol_at(stack[--sp]);
                 g->elem = cursor - g->offset;
                 if (g->occurs > 0) { g->bytes = g->elem * g->occurs; cursor = g->offset + g->bytes; }
                 else g->bytes = g->elem;
@@ -3073,7 +3090,7 @@ static void parse_data_division(void)
             int is_sd = is("SD");
             next();
             while (sp > 0) {
-                Sym *g = &syms[stack[--sp]];
+                Sym *g = symbol_at(stack[--sp]);
                 g->elem = cursor - g->offset;
                 if (g->occurs > 0) { g->bytes = g->elem * g->occurs; cursor = g->offset + g->bytes; }
                 else g->bytes = g->elem;
@@ -3234,12 +3251,12 @@ static void parse_data_division(void)
              * it in move mode. Every file gets the cell; only a variable
              * one uses it. */
             {
-                if (nsym >= MAXSYM) limit("too many data items");
+                reserve_symbol();
                 /* 01 items start on a doubleword; the RDW takes the four
                  * bytes before the one the record will get. */
                 if (cursor > wslen) wslen = cursor;
                 cursor = ((wslen + 4 + 7) & ~7) - 4;
-                Sym *rw = &syms[nsym];
+                Sym *rw = symbol_at(nsym);
                 memset(rw, 0, sizeof *rw);
                 snprintf(rw->name, sizeof rw->name, "*RDW");
                 snprintf(rw->label, sizeof rw->label, "D%04d", nsym);
@@ -3265,12 +3282,12 @@ static void parse_data_division(void)
              * THRU, or when d1 is a group, the new item is a group; alone
              * and elementary, it takes d1's description. It is an alias, so
              * it defines no bytes -- the emitter gives it an EQU. */
-            if (nsym >= MAXSYM) limit("too many data items");
+            reserve_symbol();
             /* The 66 names storage the record has finished laying out, so
              * every group below the 01 closes first: a group still open has
              * no length yet, and a RENAMES THRU it came out empty (#34). */
             while (sp > 1) close_group(&cursor, stack, &sp);
-            Sym *rn = &syms[nsym];
+            Sym *rn = symbol_at(nsym);
             char nm[31]; snprintf(nm, sizeof nm, "%s", tok.text);
             check_user_word(nm, "a data-name");
             if (lookup(nm) >= 0) die("duplicate data name");
@@ -3286,24 +3303,24 @@ static void parse_data_division(void)
                 if (d2 < 0) die("RENAMES ... THRU names an item that was not declared");
                 next();
             }
-            if (syms[d1].level == 1 || syms[d1].level == 77 || syms[d1].is_88 ||
-                syms[d2].level == 1 || syms[d2].level == 77 || syms[d2].is_88)
+            if (symbol_at(d1)->level == 1 || symbol_at(d1)->level == 77 || symbol_at(d1)->is_88 ||
+                symbol_at(d2)->level == 1 || symbol_at(d2)->level == 77 || symbol_at(d2)->is_88)
                 die("RENAMES may not name a level 01, 77 or 88 item -- II-29");
-            if (syms[d1].occurs || syms[d2].occurs || syms[d1].occ_parent >= 0 || syms[d2].occ_parent >= 0)
+            if (symbol_at(d1)->occurs || symbol_at(d2)->occurs || symbol_at(d1)->occ_parent >= 0 || symbol_at(d2)->occ_parent >= 0)
                 die("RENAMES may not name a table or anything inside one -- II-29");
-            int end = syms[d2].offset + syms[d2].bytes;
-            if (d2 != d1 && end <= syms[d1].offset)
+            int end = symbol_at(d2)->offset + symbol_at(d2)->bytes;
+            if (d2 != d1 && end <= symbol_at(d1)->offset)
                 die("RENAMES ... THRU must run forward through the record");
-            if (d2 == d1) *rn = syms[d1];             /* d1's own description */
+            if (d2 == d1) *rn = *symbol_at(d1);               /* d1's own description */
             else { memset(rn, 0, sizeof *rn); rn->is_group = 1; rn->usage = U_DISPLAY; }
             snprintf(rn->name, sizeof rn->name, "%s", nm);
             snprintf(rn->label, sizeof rn->label, "D%04d", nsym);
             rn->level = 66; rn->alias = 1; rn->has_value = 0;
-            rn->offset = syms[d1].offset; rn->bytes = rn->elem = end - syms[d1].offset;
+            rn->offset = symbol_at(d1)->offset; rn->bytes = rn->elem = end - symbol_at(d1)->offset;
             rn->occurs = 0; rn->occ_depth = 0; rn->occ_parent = -1;
             rn->parent = rn->gparent = rn->index_sym = rn->askey_sym = -1;
-            rn->fd_file = syms[d1].fd_file; rn->redef_from = rn->redef_cap = -1;
-            rn->linkage = syms[d1].linkage; rn->link_area = syms[d1].link_area;
+            rn->fd_file = symbol_at(d1)->fd_file; rn->redef_from = rn->redef_cap = -1;
+            rn->linkage = symbol_at(d1)->linkage; rn->link_area = symbol_at(d1)->link_area;
             expect(".");
             nsym++;
             continue;
@@ -3312,8 +3329,8 @@ static void parse_data_division(void)
         if (level == 88) {
             /* A condition name: no storage, it tests the item it follows. */
             if (nsym == 0) die("level 88 must follow a data item");
-            if (nsym >= MAXSYM) limit("too many data items");
-            Sym *cn = &syms[nsym];
+            reserve_symbol();
+            Sym *cn = symbol_at(nsym);
             memset(cn, 0, sizeof *cn);
             cn->level = 88; cn->is_88 = 1;
             snprintf(cn->label, sizeof cn->label, "C%04d", nsym);
@@ -3325,12 +3342,12 @@ static void parse_data_division(void)
              * written directly under a group used to skip past the group to
              * whatever elementary item preceded it. */
             int p = nsym - 1;
-            while (p >= 0 && syms[p].is_88) p--;
+            while (p >= 0 && symbol_at(p)->is_88) p--;
             if (p < 0) die("level 88 must follow a data item");
             cn->parent = p;
             cn->gparent = p;            /* FLAG OF item, the same as a data-name */
             for (int k = 0; k < nsym; k++)
-                if (!strcmp(syms[k].name, cn->name) && syms[k].gparent == cn->gparent)
+                if (!strcmp(symbol_at(k)->name, cn->name) && symbol_at(k)->gparent == cn->gparent)
                     die("duplicate data name in the same group");
             cn->c88_next = -1;
             next();
@@ -3345,14 +3362,14 @@ static void parse_data_division(void)
              * else has to know how many there were. */
             int first = nsym, prev = -1;
             for (;;) {
-                Sym *e = &syms[nsym];
+                reserve_symbol();
+                Sym *e = symbol_at(nsym);
                 if (nsym != first) {
-                    if (nsym >= MAXSYM) limit("too many data items");
                     memset(e, 0, sizeof *e);
                     e->level = 88; e->is_88 = 1; e->parent = p; e->gparent = p; e->c88_next = -1;
                     snprintf(e->label, sizeof e->label, "C%04d", nsym);
                     snprintf(e->name, sizeof e->name, "*88-%d", nsym); /* unnameable */
-                    syms[prev].c88_next = nsym;
+                    symbol_at(prev)->c88_next = nsym;
                 }
                 read_88_literal(e->cvalue, &e->cvalue_len, &e->cvalue_str);
                 if (is("THRU") || is("THROUGH")) {
@@ -3370,7 +3387,7 @@ static void parse_data_division(void)
             continue;
         }
 
-        while (sp > 0 && syms[stack[sp-1]].level >= level) close_group(&cursor, stack, &sp);
+        while (sp > 0 && symbol_at(stack[sp-1])->level >= level) close_group(&cursor, stack, &sp);
         redef_limit = enclosing_cap(stack, sp);
         int fd_from = -1;
         if (level == 1 || level == 77) {
@@ -3396,7 +3413,7 @@ static void parse_data_division(void)
              * longest of them. */
             if (level == 1 && cur_file >= 0 && files[cur_file].rec_sym >= 0) {
                 fd_from = cursor;
-                cursor = syms[files[cur_file].rec_sym].offset;
+                cursor = symbol_at(files[cur_file].rec_sym)->offset;
             } else if (level == 1 && cur_file >= 0 && files[cur_file].same_rec) {
                 /* SAME RECORD AREA: the first record of a file whose partner
                  * already has one goes on top of the partner's, the way a
@@ -3407,19 +3424,19 @@ static void parse_data_division(void)
                         if (files[k].varrec || files[cur_file].varrec)
                             die("SAME RECORD AREA for variable-length files is not implemented yet");
                         fd_from = cursor;
-                        cursor = syms[files[k].rec_sym].offset;
+                        cursor = symbol_at(files[k].rec_sym)->offset;
                         /* The area is the first file's record; a longer one
                          * laid over it would run into whatever came after
                          * (#34). Its length is not known until the record
                          * closes, so the cap is checked there. */
-                        redef_limit = syms[files[k].rec_sym].offset + syms[files[k].rec_sym].bytes;
+                        redef_limit = symbol_at(files[k].rec_sym)->offset + symbol_at(files[k].rec_sym)->bytes;
                         break;
                     }
             }
         }
 
-        if (nsym >= MAXSYM) limit("too many data items");
-        Sym *sy = &syms[nsym];
+        reserve_symbol();
+        Sym *sy = symbol_at(nsym);
         memset(sy, 0, sizeof *sy);
         snprintf(sy->label, sizeof sy->label, "D%04d", nsym);
         sy->occ_parent = -1;
@@ -3428,18 +3445,18 @@ static void parse_data_division(void)
         sy->redef_from = sy->redef_cap = -1;
         sy->fd_file = -1;
         for (int k = sp - 1; k >= 0; k--)
-            if (syms[stack[k]].occurs > 0) { sy->occ_parent = stack[k]; break; }
+            if (symbol_at(stack[k])->occurs > 0) { sy->occ_parent = stack[k]; break; }
         /* The chain runs the other way: a reference names its subscripts
          * outermost first, and the address is the sum of one term per level. */
         for (int k = 0; k < sp; k++)
-            if (syms[stack[k]].occurs > 0) {
+            if (symbol_at(stack[k])->occurs > 0) {
                 if (sy->occ_depth >= 3)
                     die("COBOL-74 subscripts and indexes to three levels; COBOL-85 raised that to seven, and this compiler targets the earlier standard");
                 sy->occ_chain[sy->occ_depth++] = stack[k];
             }
         /* Anything under a REDEFINES shares that storage as well. */
         for (int k = sp - 1; k >= 0; k--)
-            if (syms[stack[k]].alias) { sy->alias = 1; break; }
+            if (symbol_at(stack[k])->alias) { sy->alias = 1; break; }
         sy->gparent = sp ? stack[sp-1] : -1;
         sy->linkage = in_linkage;
         if (in_linkage) {
@@ -3447,7 +3464,7 @@ static void parse_data_division(void)
                 if (nlinkarea >= MAXLINK) limit("too many LINKAGE SECTION items");
                 sy->link_area = nlinkarea;
                 link_root[nlinkarea++] = nsym;
-            } else sy->link_area = syms[stack[0]].link_area;
+            } else sy->link_area = symbol_at(stack[0])->link_area;
         }
         sy->level = level;
         sy->dline = tok.line;
@@ -3470,7 +3487,7 @@ static void parse_data_division(void)
             /* Legal in a different group; only a clash inside the SAME group is
              * an error, because no qualification could ever separate those. */
             for (int k = 0; k < nsym; k++)
-                if (!strcmp(syms[k].name, sy->name) && syms[k].gparent == sy->gparent)
+                if (!strcmp(symbol_at(k)->name, sy->name) && symbol_at(k)->gparent == sy->gparent)
                     die("duplicate data name in the same group");
         }
         next();
@@ -3583,11 +3600,11 @@ static void parse_data_division(void)
                 if (rnq) t = resolve_sym(rnm, rq, rnq);
                 else {
                     for (int k = nsym - 1; k >= 0; k--)
-                        if (!strcmp(syms[k].name, rnm) && syms[k].level == level
-                            && syms[k].gparent == sy->gparent) { t = k; break; }
+                        if (!strcmp(symbol_at(k)->name, rnm) && symbol_at(k)->level == level
+                            && symbol_at(k)->gparent == sy->gparent) { t = k; break; }
                     if (t < 0) t = resolve_sym(rnm, rq, 0);
                 }
-                if (syms[t].level != level)
+                if (symbol_at(t)->level != level)
                     die("REDEFINES must name an item at the same level");
                 /* II-28, general rule 3: the redefinition follows the area it
                  * redefines, with no entry between that defines new
@@ -3596,20 +3613,20 @@ static void parse_data_division(void)
                  * error here. Another redefinition of the same area may come
                  * between. */
                 for (int k = nsym - 1; k > t; k--) {
-                    if (syms[k].is_88 || syms[k].is_switch || syms[k].level > level) continue;
-                    if (syms[k].level == level && syms[k].alias) continue;
+                    if (symbol_at(k)->is_88 || symbol_at(k)->is_switch || symbol_at(k)->level > level) continue;
+                    if (symbol_at(k)->level == level && symbol_at(k)->alias) continue;
                     char m[200];
                     snprintf(m, sizeof m, "%s comes between %s and the REDEFINES of it; "
                              "a REDEFINES must follow the item it redefines",
-                             syms[k].name, syms[t].name);
+                             symbol_at(k)->name, symbol_at(t)->name);
                     die(m);
                 }
                 /* II-27, syntax rule 5. IKFCBL00 warns (IKF2123I-W) and
                  * redefines the whole table, which is what happens here. */
-                if (syms[t].occurs > 0) {
+                if (symbol_at(t)->occurs > 0) {
                     char m[160];
                     snprintf(m, sizeof m, "%s has OCCURS, which the item a REDEFINES "
-                             "names may not have; the whole table is redefined", syms[t].name);
+                             "names may not have; the whole table is redefined", symbol_at(t)->name);
                     warn(m);
                 }
                 sy->alias = 1;
@@ -3618,8 +3635,8 @@ static void parse_data_division(void)
                  * REDEFINES stays open across all of its subordinates, and
                  * redefinitions nest. */
                 sy->redef_from = cursor;
-                cursor = syms[t].offset;
-                sy->redef_cap = syms[t].offset + syms[t].bytes;
+                cursor = symbol_at(t)->offset;
+                sy->redef_cap = symbol_at(t)->offset + symbol_at(t)->bytes;
                 redef_limit = sy->redef_cap;
             } else if (is("JUST") || is("JUSTIFIED")) {
                 /* JUSTIFIED RIGHT, II-16: on the way in the data is aligned at
@@ -3730,12 +3747,12 @@ static void parse_data_division(void)
                 die_at(value_line, "VALUE is not allowed in an entry with REDEFINES, "
                        "or in one under it");
             for (int k = 0; k < sp; k++)
-                if (syms[stack[k]].has_value)
+                if (symbol_at(stack[k])->has_value)
                     die_at(value_line, "VALUE is not allowed under a group that has "
                            "VALUE itself");
         }
         for (int k = 0; k < sp; k++)
-            if (syms[stack[k]].has_value) {
+            if (symbol_at(stack[k])->has_value) {
                 /* II-29: the group's VALUE is laid down as characters, so
                  * nothing under it may be other than DISPLAY, JUSTIFIED or
                  * SYNCHRONIZED. */
@@ -3750,7 +3767,7 @@ static void parse_data_division(void)
          * first, so a nested USAGE wins. */
         if (!saw_usage || !saw_sign) {
             for (int k = sp - 1; k >= 0; k--) {
-                const Sym *g = &syms[stack[k]];
+                const Sym *g = symbol_at(stack[k]);
                 if (!saw_usage && (g->usage != U_DISPLAY || g->is_index)) {
                     sy->usage = g->usage;
                     sy->is_index = g->is_index;
@@ -3980,35 +3997,35 @@ static void parse_data_division(void)
 
     /* SYNCHRONIZED is a promise about alignment; check it holds. */
     for (int i = 0; i < nsym; i++) {
-        if (!syms[i].sync) continue;
-        int base = syms[i].offset;
+        if (!symbol_at(i)->sync) continue;
+        int base = symbol_at(i)->offset;
         /* SYNC on the binary item itself, the commoner form: its own
          * boundary, counted from its 01, which starts on a doubleword. It
          * was not checked, so a halfword after one byte sat on an odd
          * address while the clause said otherwise. */
-        if (!syms[i].is_group && syms[i].usage == U_COMP && !syms[i].alias) {
-            int need = syms[i].elem, r = 0;
+        if (!symbol_at(i)->is_group && symbol_at(i)->usage == U_COMP && !symbol_at(i)->alias) {
+            int need = symbol_at(i)->elem, r = 0;
             for (int k = i; k >= 0; k--)
-                if (syms[k].level == 1 || syms[k].level == 77) { r = syms[i].offset - syms[k].offset; break; }
+                if (symbol_at(k)->level == 1 || symbol_at(k)->level == 77) { r = symbol_at(i)->offset - symbol_at(k)->offset; break; }
             if (r % need) {
                 char m[160];
                 snprintf(m, sizeof m, "%s is SYNCHRONIZED but would need %d byte%s of "
                          "padding before it to reach its boundary, which this compiler "
-                         "does not insert", syms[i].name, need - r % need,
+                         "does not insert", symbol_at(i)->name, need - r % need,
                          need - r % need == 1 ? "" : "s");
-                error_at(syms[i].dline, m);
+                error_at(symbol_at(i)->dline, m);
             }
             continue;
         }
-        for (int k = i + 1; k < nsym && syms[k].level > syms[i].level; k++) {
-            const Sym *e = &syms[k];
+        for (int k = i + 1; k < nsym && symbol_at(k)->level > symbol_at(i)->level; k++) {
+            const Sym *e = symbol_at(k);
             if (e->is_group || e->is_88 || e->usage != U_COMP) continue;
             int need = e->bytes;                      /* 2 or 4 */
             if ((e->offset - base) % need == 0) continue;
             char m[160];
             snprintf(m, sizeof m, "%s is SYNCHRONIZED but %s would need %d byte%s "
                      "of padding to reach its boundary, which this compiler does "
-                     "not insert", syms[i].name, e->name,
+                     "not insert", symbol_at(i)->name, e->name,
                      need - (e->offset - base) % need,
                      need - (e->offset - base) % need == 1 ? "" : "s");
             die(m);
@@ -4023,21 +4040,21 @@ static void parse_data_division(void)
         int t = pend_odo[k].table;
         int dep = lookup(pend_odo[k].name);
         if (dep < 0) die("DEPENDING ON names an item that was not declared");
-        if (syms[dep].is_alpha || syms[dep].is_group || syms[dep].scale)
+        if (symbol_at(dep)->is_alpha || symbol_at(dep)->is_group || symbol_at(dep)->scale)
             die("DEPENDING ON needs an integer item");
-        syms[t].odo_dep = dep;
-        for (int g = syms[t].gparent; g >= 0; g = syms[g].gparent) {
-            if (syms[g].odo_tab > 0) die("a group may contain only one OCCURS DEPENDING ON table");
-            syms[g].odo_tab = t;
+        symbol_at(t)->odo_dep = dep;
+        for (int g = symbol_at(t)->gparent; g >= 0; g = symbol_at(g)->gparent) {
+            if (symbol_at(g)->odo_tab > 0) die("a group may contain only one OCCURS DEPENDING ON table");
+            symbol_at(g)->odo_tab = t;
         }
         /* the table must be the last thing in its record */
-        int lvl = syms[t].level;
-        for (int j = t + 1; j < nsym && syms[j].level > lvl; j++) ;
-        int rec = t; while (syms[rec].gparent >= 0) rec = syms[rec].gparent;
+        int lvl = symbol_at(t)->level;
+        for (int j = t + 1; j < nsym && symbol_at(j)->level > lvl; j++) ;
+        int rec = t; while (symbol_at(rec)->gparent >= 0) rec = symbol_at(rec)->gparent;
         int endrec = rec + 1;
-        while (endrec < nsym && syms[endrec].level > syms[rec].level && syms[endrec].level != 77) endrec++;
+        while (endrec < nsym && symbol_at(endrec)->level > symbol_at(rec)->level && symbol_at(endrec)->level != 77) endrec++;
         for (int j = t + 1; j < endrec; j++)
-            if (syms[j].level <= lvl && !syms[j].is_88)
+            if (symbol_at(j)->level <= lvl && !symbol_at(j)->is_88)
                 die("an OCCURS DEPENDING ON table must be the last item in its record -- rule 5 on III-2");
     }
 
@@ -4048,8 +4065,8 @@ static void parse_data_division(void)
         int nlin = 0;
         for (int i = 0; i < nfile; i++) {
             if (!files[i].linage) continue;
-            if (nsym >= MAXSYM) limit("too many data items");
-            Sym *lc = &syms[nsym];
+            reserve_symbol();
+            Sym *lc = symbol_at(nsym);
             memset(lc, 0, sizeof *lc);
             lc->level = 77;
             lc->occ_parent = lc->index_sym = lc->askey_sym = lc->gparent = lc->parent = -1;
@@ -4075,14 +4092,14 @@ static void parse_data_division(void)
             /* a KEY entry: no index item, just the key on the table */
             int ks = lookup(pend_idx[k].key);
             if (ks < 0) die("ASCENDING/DESCENDING KEY names an item that was not declared");
-            Sym *tb = &syms[pend_idx[k].table];
+            Sym *tb = symbol_at(pend_idx[k].table);
             if (tb->nkeys >= 8) limit("too many KEY items on one table");
             if (tb->askey_sym < 0) tb->askey_sym = ks;
             tb->keys[tb->nkeys] = ks; tb->keydesc[tb->nkeys] = pend_idx[k].desc; tb->nkeys++;
             continue;
         }
-        if (nsym >= MAXSYM) limit("too many data items");
-        Sym *ix = &syms[nsym];
+        reserve_symbol();
+        Sym *ix = symbol_at(nsym);
         memset(ix, 0, sizeof *ix);
         ix->level = 77;
         ix->occ_parent = ix->index_sym = ix->askey_sym = ix->gparent = -1;
@@ -4098,8 +4115,8 @@ static void parse_data_division(void)
         wslen = (wslen + 7) & ~7;
         ix->offset = wslen; wslen += 4;
         ix->has_value = 1; strcpy(ix->value, "0");
-        if (syms[pend_idx[k].table].index_sym < 0)
-            syms[pend_idx[k].table].index_sym = nsym;   /* the first one wins */
+        if (symbol_at(pend_idx[k].table)->index_sym < 0)
+            symbol_at(pend_idx[k].table)->index_sym = nsym;   /* the first one wins */
         nsym++;
     }
 
@@ -4118,9 +4135,9 @@ static void parse_data_division(void)
         files[i].reclen = 0;
         int minrec = 0;
         for (int k = 0; k < nsym; k++)
-            if (syms[k].fd_file == i) {
-                if (syms[k].bytes > files[i].reclen) files[i].reclen = syms[k].bytes;
-                if (syms[k].level == 1 && (!minrec || syms[k].bytes < minrec)) minrec = syms[k].bytes;
+            if (symbol_at(k)->fd_file == i) {
+                if (symbol_at(k)->bytes > files[i].reclen) files[i].reclen = symbol_at(k)->bytes;
+                if (symbol_at(k)->level == 1 && (!minrec || symbol_at(k)->bytes < minrec)) minrec = symbol_at(k)->bytes;
             }
         /* Variable-length records, as IBM's compilers decide it: RECORDING
          * MODE V says so; RECORD CONTAINS m TO n says so; record descriptions
@@ -4142,7 +4159,7 @@ static void parse_data_division(void)
         if (nomname[i][0]) files[i].nominal_sym = need_sym(nomname[i]);
         if (statname[i][0]) {
             files[i].status_sym = need_sym(statname[i]);
-            const Sym *st = &syms[files[i].status_sym];
+            const Sym *st = symbol_at(files[i].status_sym);
             if (!(st->is_alpha || st->is_group) || st->bytes != 2)
                 die("FILE STATUS must be a two-character alphanumeric item");
         }
@@ -4169,7 +4186,7 @@ static void parse_data_division(void)
                      * fullword COMP is what VSAM's search argument already is,
                      * so that one is used in place; anything else is converted
                      * through the compiler's own cell around each request. */
-                    const Sym *k = &syms[files[i].key_sym];
+                    const Sym *k = symbol_at(files[i].key_sym);
                     if (k->is_alpha || k->is_group || k->scale)
                         die("RELATIVE KEY must be an elementary integer item");
                     files[i].rrn_via_cell = !(k->usage == U_COMP && k->bytes == 4);
@@ -4179,9 +4196,9 @@ static void parse_data_division(void)
                 die("a VSAM KSDS needs a RECORD KEY");
             if (files[i].nalt) {
                 if (files[i].org != 1) die("ALTERNATE RECORD KEY needs ORGANIZATION INDEXED -- VI-5");
-                const Sym *rec = &syms[files[i].rec_sym];
+                const Sym *rec = symbol_at(files[i].rec_sym);
                 for (int k = 0; k < files[i].nalt; k++) {
-                    const Sym *a = &syms[files[i].alt_sym[k]];
+                    const Sym *a = symbol_at(files[i].alt_sym[k]);
                     if (a->offset < rec->offset || a->offset + a->bytes > rec->offset + rec->bytes)
                         die("an ALTERNATE RECORD KEY must be a data item within the record -- VI-6");
                     if (files[i].alt_sym[k] == files[i].key_sym)
@@ -4226,12 +4243,12 @@ static void parse_data_division(void)
     for (int k = first_sym; k < nsym && !nerrors; k++) {
         /* After another error the entry that failed is missing, and its
          * group may look empty when it is not: say nothing then. */
-        const Sym *g = &syms[k];
+        const Sym *g = symbol_at(k);
         if (!g->dd_entry || !g->is_group || g->level == 66) continue;
         int j = k + 1;
-        while (j < nsym && (syms[j].is_88 || syms[j].is_switch)) j++;
-        if (j < nsym && syms[j].dd_entry && syms[j].level > g->level
-            && syms[j].level != 66 && syms[j].level != 77) continue;
+        while (j < nsym && (symbol_at(j)->is_88 || symbol_at(j)->is_switch)) j++;
+        if (j < nsym && symbol_at(j)->dd_entry && symbol_at(j)->level > g->level
+            && symbol_at(j)->level != 66 && symbol_at(j)->level != 77) continue;
         char m[160];
         snprintf(m, sizeof m, "%s has no PICTURE and nothing under it: an "
                  "elementary item needs a PICTURE", g->name);
@@ -4821,9 +4838,9 @@ static void ins_operand(int *sym, char *lab, int *len)
     if (fg == FIG_LOW)   { use_lvals = 1; strcpy(lab, "LVALS"); *len = 1; next(); return; }
     if (fg == FIG_QUOTE) { use_qvals = 1; strcpy(lab, "QVALS"); *len = 1; next(); return; }
     int i = consume_sym();
-    if (!(syms[i].is_alpha || syms[i].is_group) && syms[i].usage != U_DISPLAY)
+    if (!(symbol_at(i)->is_alpha || symbol_at(i)->is_group) && symbol_at(i)->usage != U_DISPLAY)
         die("an INSPECT operand must be a DISPLAY item");
-    *sym = i; *len = syms[i].bytes;
+    *sym = i; *len = symbol_at(i)->bytes;
 }
 
 /* An EXAMINE operand: one character -- a nonnumeric literal, a figurative
@@ -4863,9 +4880,9 @@ static int corr_skip(const Sym *y)
 static int corr_path(int i, int g, const char **out, int max)
 {
     const char *tmp[32]; int n = 0;
-    for (int k = i; k >= 0 && k != g; k = syms[k].gparent) {
+    for (int k = i; k >= 0 && k != g; k = symbol_at(k)->gparent) {
         if (n >= 32) limit("CORRESPONDING: nesting too deep");
-        tmp[n++] = syms[k].name;
+        tmp[n++] = symbol_at(k)->name;
     }
     if (n > max) limit("CORRESPONDING: nesting too deep");
     for (int k = 0; k < n; k++) out[k] = tmp[n - 1 - k];
@@ -4874,17 +4891,17 @@ static int corr_path(int i, int g, const char **out, int max)
 static int corr_pairs(int g1, int g2, int arith, int *xs, int *ys, int max)
 {
     int n = 0;
-    int l1 = syms[g1].level, l2 = syms[g2].level;
+    int l1 = symbol_at(g1)->level, l2 = symbol_at(g2)->level;
     int skip = 0;                       /* level of an excluded item, or 0 */
-    for (int i = g1 + 1; i < nsym && syms[i].level > l1 && syms[i].level != 77; i++) {
-        const Sym *x = &syms[i];
+    for (int i = g1 + 1; i < nsym && symbol_at(i)->level > l1 && symbol_at(i)->level != 77; i++) {
+        const Sym *x = symbol_at(i);
         if (skip && x->level > skip) continue;
         skip = 0;
         if (corr_skip(x)) { if (x->is_group) skip = x->level; continue; }
         const char *px[32]; int npx = corr_path(i, g1, px, 32);
         int skip2 = 0;
-        for (int j = g2 + 1; j < nsym && syms[j].level > l2 && syms[j].level != 77; j++) {
-            const Sym *y = &syms[j];
+        for (int j = g2 + 1; j < nsym && symbol_at(j)->level > l2 && symbol_at(j)->level != 77; j++) {
+            const Sym *y = symbol_at(j);
             if (skip2 && y->level > skip2) continue;
             skip2 = 0;
             if (corr_skip(y)) { if (y->is_group) skip2 = y->level; continue; }
@@ -4927,7 +4944,7 @@ static void parse_sop(SOp *o, int is_delim)
     o->sym = consume_sym(); o->sub = opt_subscript();
     /* USAGE DISPLAY, and if numeric an integer (the STRING and UNSTRING
      * syntax rules): its characters are what is sent, as they stand. */
-    const Sym *y = &syms[o->sym];
+    const Sym *y = symbol_at(o->sym);
     int ok = y->is_alpha || y->is_group;
     if (!ok && y->usage == U_DISPLAY && !y->is_88 && !y->is_index && y->scale == 0
         && !is_delim) ok = 1;
@@ -5004,7 +5021,7 @@ static int at_relop(void)
  * comparison in a VALUE series carries it (#33). */
 static Cond *cond_of_88(int ci, Node *sub)
 {
-    const Sym *cn = &syms[ci];
+    const Sym *cn = symbol_at(ci);
     Cond *c;
     Node *p = node(N_SYM); p->sym = cn->parent; p->sub = sub;
     Node *v;
@@ -5014,7 +5031,7 @@ static Cond *cond_of_88(int ci, Node *sub)
         v->litlen = cn->cvalue_len;
         if (cn->cvalue_len == 1 && (unsigned char)cn->cvalue[0] == 0xFF) v->fig = FIG_HIGH;
         if (cn->cvalue_len == 1 && cn->cvalue[0] == 0) v->fig = FIG_LOW;
-    } else if (syms[cn->parent].is_alpha || syms[cn->parent].is_group) {
+    } else if (symbol_at(cn->parent)->is_alpha || symbol_at(cn->parent)->is_group) {
         /* 88 x VALUE ZERO on a PIC X item: the character 0 throughout;
          * another numeric literal, its digits as characters (#33). */
         v = node(N_STR);
@@ -5022,8 +5039,8 @@ static Cond *cond_of_88(int ci, Node *sub)
         else { snprintf(v->lit, sizeof v->lit, "%s", cn->cvalue); v->litlen = (int)strlen(v->lit); }
     } else {
         v = node(N_LIT);
-        scale_literal(cn->cvalue, syms[cn->parent].scale, v->lit, sizeof v->lit);
-        v->litscale = syms[cn->parent].scale;
+        scale_literal(cn->cvalue, symbol_at(cn->parent)->scale, v->lit, sizeof v->lit);
+        v->litscale = symbol_at(cn->parent)->scale;
     }
     if (!cn->has_hi) {
         c = cnode(C_REL); c->op = REL_EQ; c->l = p; c->r = v;
@@ -5036,8 +5053,8 @@ static Cond *cond_of_88(int ci, Node *sub)
             if (cn->chi_len == 1 && (unsigned char)cn->chi[0] == 0xFF) h->fig = FIG_HIGH;
         } else {
             h = node(N_LIT);
-            scale_literal(cn->chi, syms[cn->parent].scale, h->lit, sizeof h->lit);
-            h->litscale = syms[cn->parent].scale;
+            scale_literal(cn->chi, symbol_at(cn->parent)->scale, h->lit, sizeof h->lit);
+            h->litscale = symbol_at(cn->parent)->scale;
         }
         Cond *lo = cnode(C_REL); lo->op = REL_NLT; lo->l = p; lo->r = v;
         Cond *hi = cnode(C_REL); hi->op = REL_NGT; hi->l = p; hi->r = h;
@@ -5070,7 +5087,7 @@ static Cond *parse_relation(void)
          * asked of an alphabetic item. */
         if (l->kind != N_SYM)
             die("a class condition tests an identifier, not an expression");
-        const Sym *sy = &syms[l->sym];
+        const Sym *sy = symbol_at(l->sym);
         if (sy->usage != U_DISPLAY)
             die("a class condition needs a USAGE DISPLAY item -- II-43");
         if (!op && sy->is_alphabetic)
@@ -5091,13 +5108,13 @@ static Cond *parse_relation(void)
     }
     if (!rk) {
         /* No operator: a condition name, either a level 88 or a switch. */
-        if (l->kind == N_SYM && syms[l->sym].is_switch) {
+        if (l->kind == N_SYM && symbol_at(l->sym)->is_switch) {
             Cond *c = cnode(C_SWITCH);
-            c->sw_bit = syms[l->sym].sw_bit;
-            c->sw_on  = syms[l->sym].sw_on;
+            c->sw_bit = symbol_at(l->sym)->sw_bit;
+            c->sw_on  = symbol_at(l->sym)->sw_on;
             return c;
         }
-        if (l->kind == N_SYM && syms[l->sym].is_88)
+        if (l->kind == N_SYM && symbol_at(l->sym)->is_88)
             return cond_of_88(l->sym, l->sub);
         if (abbr_subj) {
             /* Subject and operator omitted: IF A = 1 OR 2, IF A = B OR C. */
@@ -5242,7 +5259,7 @@ static void sort_giving(int sd, int f)
 /* The 01 an item sits in. */
 static int record_of(int k)
 {
-    while (syms[k].gparent >= 0) k = syms[k].gparent;
+    while (symbol_at(k)->gparent >= 0) k = symbol_at(k)->gparent;
     return k;
 }
 
@@ -5263,8 +5280,8 @@ static void parse_sort_keys(int sd, int sti, const char *verb)
                && !is("INPUT") && !is("USING") && !is("OUTPUT") && !is("GIVING")
                && !is("COLLATING") && !is("WITH") && !is("DUPLICATES")) {
             int k = consume_sym();
-            const Sym *ks = &syms[k];
-            if (ks->fd_file != sd && syms[record_of(k)].fd_file != sd) {
+            const Sym *ks = symbol_at(k);
+            if (ks->fd_file != sd && symbol_at(record_of(k))->fd_file != sd) {
                 snprintf(m, sizeof m, "a %s key must be an item in the sort file's record", verb); die(m);
             }
             if (ks->occ_depth) { snprintf(m, sizeof m, "a %s key may not be in a table -- it has one position", verb); die(m); }
@@ -5363,9 +5380,9 @@ static void parse_merge(void)
     if (is("INPUT")) die("MERGE has no INPUT PROCEDURE: its input is the USING files, already in order");
     if (!is("USING")) die("MERGE wants USING");
     next();
-    const Sym *rec = &syms[files[sd].rec_sym];
+    const Sym *rec = symbol_at(files[sd].rec_sym);
     for (int k = 0; k < stmts[sti].ndop; k++) {
-        const Sym *ks = &syms[stmts[sti].dop[k].sym];
+        const Sym *ks = symbol_at(stmts[sti].dop[k].sym);
         if (ks->usage == U_DISPLAY && !ks->is_alpha && !ks->is_group && !ks->edited && ks->bytes > 16)
             die("a MERGE key of more than 16 DISPLAY digits is not implemented");
     }
@@ -5377,7 +5394,7 @@ static void parse_merge(void)
         if (mg->n >= MAXMRGIN) die("MERGE ... USING takes at most 16 files");
         for (int j = 0; j < mg->n; j++) if (mg->f[j] == f) die("MERGE ... USING names a file twice");
         for (int k = 0; k < stmts[sti].ndop; k++) {
-            const Sym *ks = &syms[stmts[sti].dop[k].sym];
+            const Sym *ks = symbol_at(stmts[sti].dop[k].sym);
             if (ks->offset - rec->offset + ks->bytes > files[f].reclen)
                 die("a MERGE key lies past the end of a USING file's record");
         }
@@ -5483,7 +5500,7 @@ static void exhibit_name(const char *name, char q[][31], int nq, Node *sub, char
     if (sub) {
         k += snprintf(out + k, on - k, "(");
         for (Node *n = sub; n; n = n->next) {
-            if (n->kind == N_SYM) k += snprintf(out + k, on - k, "%s", syms[n->sym].name);
+            if (n->kind == N_SYM) k += snprintf(out + k, on - k, "%s", symbol_at(n->sym)->name);
             else if (n->kind == N_LIT) k += snprintf(out + k, on - k, "%s", n->lit);
             else die("EXHIBIT NAMED of a subscript that is not a name or an integer is not implemented");
             if (n->next) k += snprintf(out + k, on - k, ",");
@@ -5494,7 +5511,7 @@ static void exhibit_name(const char *name, char q[][31], int nq, Node *sub, char
 
 static int exhibit_width(int sym, Node *sub)
 {
-    const Sym *sy = &syms[sym];
+    const Sym *sy = symbol_at(sym);
     if (display_converts(sy)) return sy->digits + (IS_FLOAT(sy) ? 6 : 0);
     return sub ? sy->elem : sy->bytes;
 }
@@ -5525,7 +5542,7 @@ static void parse_exhibit(void)
             int nq = consume_quals(q);
             d->sym = resolve_sym(name, q, nq);
             d->sub = opt_subscript();
-            const Sym *sy = &syms[d->sym];
+            const Sym *sy = symbol_at(d->sym);
             if (sy->is_88) die("EXHIBIT of a condition name is meaningless");
             if (sy->is_index) die("EXHIBIT of an index item is not implemented");
             need_subs(sy, d->sub);
@@ -5562,7 +5579,7 @@ static void transform_operand(Dop *d)
     } else {
         d->sym = consume_sym();
         d->sub = opt_subscript();
-        const Sym *sy = &syms[d->sym];
+        const Sym *sy = symbol_at(d->sym);
         if (sy->usage != U_DISPLAY) die("TRANSFORM operands must be DISPLAY items or literals");
         d->litlen = d->sub ? sy->elem : sy->bytes;
         d->part_off = 0;
@@ -5587,7 +5604,7 @@ static void parse_transform(void)
     Stmt *st = new_stmt(ST_TRANSFORM);
     st->dst = consume_sym();
     st->dsub = opt_subscript();
-    const Sym *t = &syms[st->dst];
+    const Sym *t = symbol_at(st->dst);
     need_subs(t, st->dsub);
     if (t->usage != U_DISPLAY || t->is_88) die("TRANSFORM needs a DISPLAY item");
     if (is("CHARACTERS")) next();
@@ -5681,9 +5698,9 @@ static void parse_one_statement_body(void)
             if (islit) { memcpy(lit, tok.text, (size_t)tok.len + 1); n = tok.len; next(); }
             else {
                 sym = consume_sym();
-                if (syms[sym].is_88) die("DISPLAY of a condition name is meaningless");
+                if (symbol_at(sym)->is_88) die("DISPLAY of a condition name is meaningless");
                 if (is("(")) { /* subscripts are read below */ }
-                else need_subs(&syms[sym], NULL);
+                else need_subs(symbol_at(sym), NULL);
                 /* A group and a signed DISPLAY item are both just bytes as far
                  * as DISPLAY is concerned. A signed item shows its last digit
                  * overpunched -- 12345 in a PIC S9(5) prints as 1234E -- which
@@ -5692,12 +5709,12 @@ static void parse_one_statement_body(void)
                  * decimal point, a negative sign overpunched on the last digit
                  * and a positive one shown as a plain digit -- IKFCBL00 again. */
                 sub = opt_subscript();
-                if (display_converts(&syms[sym])) {
-                    if (syms[sym].is_index) die("an index-name or index data item may not be DISPLAYed; SET a numeric "
+                if (display_converts(symbol_at(sym))) {
+                    if (symbol_at(sym)->is_index) die("an index-name or index data item may not be DISPLAYed; SET a numeric "
                                                      "item from it and DISPLAY that");
-                    if (syms[sym].occ_depth && !sub) die("DISPLAY of a COMP table item needs its subscripts");
-                    n = syms[sym].digits + (IS_FLOAT(&syms[sym]) ? 6 : 0);   /* sign . digits E sign dd */
-                } else n = sub ? syms[sym].elem : syms[sym].bytes;
+                    if (symbol_at(sym)->occ_depth && !sub) die("DISPLAY of a COMP table item needs its subscripts");
+                    n = symbol_at(sym)->digits + (IS_FLOAT(symbol_at(sym)) ? 6 : 0);   /* sign . digits E sign dd */
+                } else n = sub ? symbol_at(sym)->elem : symbol_at(sym)->bytes;
             }
         have_lit:
             for (int off = 0; off < n; ) {
@@ -5775,7 +5792,7 @@ static void parse_one_statement_body(void)
             int g1 = consume_sym(); Node *s1 = opt_subscript();
             expect("TO");
             int g2 = consume_sym(); Node *s2 = opt_subscript();
-            if (!syms[g1].is_group || !syms[g2].is_group)
+            if (!symbol_at(g1)->is_group || !symbol_at(g2)->is_group)
                 die("MOVE CORRESPONDING needs two group items");
             int xs[128], ys[128];
             int n = corr_pairs(g1, g2, 0, xs, ys, 128);
@@ -5811,7 +5828,7 @@ static void parse_one_statement_body(void)
             m->dsub = opt_subscript();
             m->ssub = ssub;
             if (all) {
-                const Sym *d = &syms[m->dst];
+                const Sym *d = symbol_at(m->dst);
                 if (!(d->is_alpha || d->is_group))
                     die("MOVE ALL literal to a numeric item is not implemented");
                 m->fig = FIG_ALL;
@@ -5823,13 +5840,13 @@ static void parse_one_statement_body(void)
                 m->litlen = savelen;
                 m->immscale = savelen;
             } else if (is_numeric_literal(save)) {
-                int ls = syms[m->dst].scale;
-                if (IS_FLOAT(&syms[m->dst])) { const char *dot = strchr(save, '.'); ls = dot ? (int)strlen(dot + 1) : 0; }
+                int ls = symbol_at(m->dst)->scale;
+                if (IS_FLOAT(symbol_at(m->dst))) { const char *dot = strchr(save, '.'); ls = dot ? (int)strlen(dot + 1) : 0; }
                 m->imm = 1; m->immscale = ls;
                 m->immdigits = pool_scaled(save, ls);
             } else {
                 int fg = fig_code(save);
-                const Sym *d = &syms[m->dst];
+                const Sym *d = symbol_at(m->dst);
                 if (fg == FIG_ZERO && !(d->is_alpha || d->is_group)) {
                     /* ZERO into a numeric item is simply MOVE 0, so let the
                      * existing numeric path scale and store it. */
@@ -5856,7 +5873,7 @@ static void parse_one_statement_body(void)
             int g1 = consume_sym(); Node *s1 = opt_subscript();
             expect(sub ? "FROM" : "TO");
             int g2 = consume_sym(); Node *s2 = opt_subscript();
-            if (!syms[g1].is_group || !syms[g2].is_group)
+            if (!symbol_at(g1)->is_group || !symbol_at(g2)->is_group)
                 die("ADD/SUBTRACT CORRESPONDING needs two group items");
             int rounded = 0;
             if (is("ROUNDED")) { rounded = 1; next(); }
@@ -5992,14 +6009,14 @@ static void parse_one_statement_body(void)
                 if (sops[k].dsize < 0) die("every STRING sending item needs a DELIMITED BY phrase");
             next();
             st->dst = consume_sym(); st->dsub = opt_subscript();
-            if (!(syms[st->dst].is_alpha || syms[st->dst].is_group))
+            if (!(symbol_at(st->dst)->is_alpha || symbol_at(st->dst)->is_group))
                 die("STRING INTO needs an alphanumeric item");
         } else {
             /* UNSTRING send [DELIMITED BY [ALL] d [OR [ALL] d]...]
              * INTO recv [DELIMITER IN x] [COUNT IN y] ... [WITH POINTER p]
              * [TALLYING IN t] [ON OVERFLOW ...]. */
             st->src = consume_sym(); st->ssub = opt_subscript();
-            if (!(syms[st->src].is_alpha || syms[st->src].is_group))
+            if (!(symbol_at(st->src)->is_alpha || symbol_at(st->src)->is_group))
                 die("UNSTRING needs an alphanumeric sending item");
             if (is("DELIMITED")) {
                 next(); if (is("BY")) next();
@@ -6022,12 +6039,12 @@ static void parse_one_statement_body(void)
                 SOp *o = &sops[nsops++];
                 memset(o, 0, sizeof *o); o->sym = o->dsym = o->insym = o->cntsym = -1;
                 o->sym = consume_sym(); o->sub = opt_subscript();
-                if (!(syms[o->sym].is_alpha || syms[o->sym].is_group))
+                if (!(symbol_at(o->sym)->is_alpha || symbol_at(o->sym)->is_group))
                     die("an UNSTRING receiver that is numeric is not implemented; the receivers must be alphanumeric");
                 if (is("DELIMITER")) {
                     next(); if (is("IN")) next();
                     o->insym = consume_sym(); o->insub = opt_subscript();
-                    if (!(syms[o->insym].is_alpha || syms[o->insym].is_group))
+                    if (!(symbol_at(o->insym)->is_alpha || symbol_at(o->insym)->is_group))
                         die("DELIMITER IN needs an alphanumeric item");
                 }
                 if (is("COUNT")) {
@@ -6039,7 +6056,7 @@ static void parse_one_statement_body(void)
                     if (nsops - st->sop_first > 26)
                         die("COUNT IN on an UNSTRING receiver past the 26th is not implemented");
                     o->cntsym = consume_sym(); o->cntsub = opt_subscript();
-                    if (syms[o->cntsym].is_alpha || syms[o->cntsym].is_group || syms[o->cntsym].scale)
+                    if (symbol_at(o->cntsym)->is_alpha || symbol_at(o->cntsym)->is_group || symbol_at(o->cntsym)->scale)
                         die("COUNT IN needs an integer item");
                 }
             }
@@ -6050,13 +6067,13 @@ static void parse_one_statement_body(void)
         if (is("POINTER")) {
             next();
             st->ptr_sym = consume_sym(); st->ptr_sub = opt_subscript();
-            if (syms[st->ptr_sym].is_alpha || syms[st->ptr_sym].is_group || syms[st->ptr_sym].scale)
+            if (symbol_at(st->ptr_sym)->is_alpha || symbol_at(st->ptr_sym)->is_group || symbol_at(st->ptr_sym)->scale)
                 die("WITH POINTER needs an integer item");
         }
         if (un && is("TALLYING")) {
             next(); if (is("IN")) next();
             st->tally_sym = consume_sym(); st->tally_sub = opt_subscript();
-            if (syms[st->tally_sym].is_alpha || syms[st->tally_sym].is_group || syms[st->tally_sym].scale)
+            if (symbol_at(st->tally_sym)->is_alpha || symbol_at(st->tally_sym)->is_group || symbol_at(st->tally_sym)->scale)
                 die("TALLYING IN needs an integer item");
         }
         if (is("ON")) next();
@@ -6089,7 +6106,7 @@ static void parse_one_statement_body(void)
             int down = is("DOWN");
             next(); expect("BY");
             for (int k = 0; k < nrecv; k++)
-                if (!syms[recv[k]].is_index)
+                if (!symbol_at(recv[k])->is_index)
                     die("SET ... UP BY and DOWN BY may only change an index-name");
             char save[MAXTOK];
             memcpy(save, tok.text, (size_t)tok.len + 1);
@@ -6098,7 +6115,7 @@ static void parse_one_statement_body(void)
             int ssym = lit ? -1 : lookup(save);
             Node *ssub = lit ? NULL : opt_subscript();
             if (!lit && ssym < 0) die("SET ... BY names something undeclared");
-            if (!lit && (syms[ssym].is_index || syms[ssym].scale))
+            if (!lit && (symbol_at(ssym)->is_index || symbol_at(ssym)->scale))
                 die("SET ... BY needs an elementary integer item");
             for (int k = 0; k < nrecv; k++) {
                 Stmt *m = new_stmt(down ? ST_SUB : ST_ADD);
@@ -6125,8 +6142,8 @@ static void parse_one_statement_body(void)
          * integer item receives only an index-name; an index data item
          * receives only an index. */
         for (int k = 0; k < nrecv; k++) {
-            const Sym *r = &syms[recv[k]];
-            int src_is_index = !lit && syms[ssym].is_index;
+            const Sym *r = symbol_at(recv[k]);
+            int src_is_index = !lit && symbol_at(ssym)->is_index;
             if (r->is_index) continue;                 /* receives anything */
             if (!src_is_index)
                 die("SET may only put an index-name into an item that is not "
@@ -6166,7 +6183,7 @@ static void parse_one_statement_body(void)
         if (is("GIVING")) {
             next();
             giving_target(st);
-            int qscale = syms[st->dst].scale;
+            int qscale = symbol_at(st->dst)->scale;
             arith_series(st, NULL, quot);
             if (is("REMAINDER")) {
                 if (!div) die("REMAINDER belongs to DIVIDE");
@@ -6235,7 +6252,7 @@ static void parse_one_statement_body(void)
         if (is("VARYING")) {
             next();
             st->vary_sym = consume_sym();
-            if (syms[st->vary_sym].is_alpha || syms[st->vary_sym].is_group)
+            if (symbol_at(st->vary_sym)->is_alpha || symbol_at(st->vary_sym)->is_group)
                 die("PERFORM VARYING needs a numeric identifier");
             expect("FROM"); st->vary_from = parse_expr();
             expect("BY");   st->vary_by = parse_expr();
@@ -6246,7 +6263,7 @@ static void parse_one_statement_body(void)
                 if (lv > 3) die("PERFORM VARYING takes at most two AFTER phrases");
                 next();
                 int vs = consume_sym();
-                if (syms[vs].is_alpha || syms[vs].is_group)
+                if (symbol_at(vs)->is_alpha || symbol_at(vs)->is_group)
                     die("PERFORM VARYING ... AFTER needs a numeric identifier");
                 expect("FROM"); Node *fr = parse_expr();
                 expect("BY");   Node *by = parse_expr();
@@ -6302,7 +6319,7 @@ static void parse_one_statement_body(void)
             if (is("ON")) next();
             st->src = consume_sym();
             st->ssub = opt_subscript();
-            const Sym *v = &syms[st->src];
+            const Sym *v = symbol_at(st->src);
             if (v->is_alpha || v->is_group || v->scale != 0)
                 die("GO TO ... DEPENDING ON needs an elementary numeric integer");
         }
@@ -6435,7 +6452,7 @@ static void parse_one_statement_body(void)
     if (is("WRITE")) {
         next();
         int i = consume_sym();
-        int fi = syms[i].fd_file;
+        int fi = symbol_at(i)->fd_file;
         if (fi < 0) die("WRITE names something that is not a file's record");
         files[fi].has_write = 1;
         Stmt *st = new_stmt(ST_WRITE);
@@ -6472,7 +6489,7 @@ static void parse_one_statement_body(void)
                 /* ADVANCING identifier LINES: the count is read at run time,
                  * which the runtime was already built for. */
                 st->adv_sym = consume_sym(); st->adv_sub = opt_subscript();
-                if (syms[st->adv_sym].is_alpha || syms[st->adv_sym].is_group || syms[st->adv_sym].scale)
+                if (symbol_at(st->adv_sym)->is_alpha || symbol_at(st->adv_sym)->is_group || symbol_at(st->adv_sym)->scale)
                     die("ADVANCING needs an integer item");
                 st->adv = 0;
                 if (is("LINE") || is("LINES")) next();
@@ -6515,7 +6532,7 @@ static void parse_one_statement_body(void)
     if (is("REWRITE")) {
         next();
         int i = consume_sym();
-        int fi = syms[i].fd_file;
+        int fi = symbol_at(i)->fd_file;
         if (fi < 0) die("REWRITE names something that is not a file's record");
         if (files[fi].isam) die("REWRITE on an ISAM file is not implemented");
         Stmt *st = new_stmt(ST_REWRITE);
@@ -6678,7 +6695,7 @@ static void parse_one_statement_body(void)
              * search, none true steps the index (and the VARYING item) and
              * goes round, and stepping past the table is AT END. */
             int t = consume_sym();
-            const Sym *tb = &syms[t];
+            const Sym *tb = symbol_at(t);
             if (tb->occurs < 1) die("SEARCH names something that is not a table");
             if (tb->index_sym < 0) die("SEARCH needs the table to have INDEXED BY");
             Stmt *st = new_stmt(ST_SEARCH);
@@ -6690,7 +6707,7 @@ static void parse_one_statement_body(void)
             if (is("VARYING")) {
                 next();
                 st->vary_sym = consume_sym();
-                if (syms[st->vary_sym].is_alpha || syms[st->vary_sym].is_group || syms[st->vary_sym].scale)
+                if (symbol_at(st->vary_sym)->is_alpha || symbol_at(st->vary_sym)->is_group || symbol_at(st->vary_sym)->scale)
                     die("SEARCH VARYING needs an index-name or an integer item");
             }
             int have_atend = 0;
@@ -6719,7 +6736,7 @@ static void parse_one_statement_body(void)
         }
         next();
         int t = consume_sym();
-        const Sym *tb = &syms[t];
+        const Sym *tb = symbol_at(t);
         if (tb->occurs < 1) die("SEARCH ALL names something that is not a table");
         if (tb->index_sym < 0) die("SEARCH ALL needs the table to have INDEXED BY");
         if (tb->nkeys < 1) die("SEARCH ALL needs the table to have an ASCENDING or DESCENDING KEY");
@@ -6771,7 +6788,7 @@ static void parse_one_statement_body(void)
                 char m[160];
                 snprintf(m, sizeof m, "SEARCH ALL: the WHEN may test only the table's KEY "
                          "items, each as key (index) = value%s%s%s",
-                         l->kind == N_SYM ? "; " : "", l->kind == N_SYM ? syms[l->sym].name : "",
+                         l->kind == N_SYM ? "; " : "", l->kind == N_SYM ? symbol_at(l->sym)->name : "",
                          l->kind == N_SYM ? " is not one" : "");
                 die(m);
             }
@@ -6782,7 +6799,7 @@ static void parse_one_statement_body(void)
             if (!byk[k]) {
                 char m[160];
                 snprintf(m, sizeof m, "SEARCH ALL: a WHEN that tests a key must test the keys "
-                         "declared before it too, and %s is not tested", syms[tb->keys[k]].name);
+                         "declared before it too, and %s is not tested", symbol_at(tb->keys[k])->name);
                 die(m);
             }
             eqs[k] = byk[k];
@@ -6824,7 +6841,7 @@ static void parse_one_statement_body(void)
                 next();
             } else {
                 st->src = consume_sym();
-                if (!syms[st->src].is_alpha || syms[st->src].bytes > 8)
+                if (!symbol_at(st->src)->is_alpha || symbol_at(st->src)->bytes > 8)
                     die("CANCEL identifier needs an alphanumeric item of at most 8 characters");
                 st->para = "";
             }
@@ -6859,7 +6876,7 @@ static void parse_one_statement_body(void)
              * program loaded by name -- what the DYNALOAD idiom did by hand.
              * IBM's ANS COBOL had no such thing; the standard does. */
             st->src = consume_sym();
-            if (!syms[st->src].is_alpha || syms[st->src].bytes > 8)
+            if (!symbol_at(st->src)->is_alpha || symbol_at(st->src)->bytes > 8)
                 die("CALL identifier needs an alphanumeric item of at most 8 characters");
             st->para = "";
         }
@@ -6958,7 +6975,7 @@ static void parse_one_statement_body(void)
         Stmt *st = new_stmt(ST_INSPECT);
         st->dst = consume_sym();
         st->dsub = opt_subscript();
-        if (syms[st->dst].usage != U_DISPLAY)
+        if (symbol_at(st->dst)->usage != U_DISPLAY)
             die("INSPECT needs a USAGE DISPLAY item");
         st->ins_first = ninsop;
         int any = 0;
@@ -6986,7 +7003,7 @@ static void parse_one_statement_body(void)
                         if (is("FOR")) {
                             next();
                             tally = taken; taken = -1;
-                            if (syms[tally].scale || syms[tally].is_alpha || syms[tally].is_group)
+                            if (symbol_at(tally)->scale || symbol_at(tally)->is_alpha || symbol_at(tally)->is_group)
                                 die("the TALLYING counter must be an elementary integer");
                         } else cont = 2;         /* an operand of the series */
                     }
@@ -6999,9 +7016,9 @@ static void parse_one_statement_body(void)
                     o->kind = insops[ninsop-1].kind;
                     if (!repl) tally = insops[ninsop-1].tally;
                     if (cont == 2) {
-                        if (!(syms[taken].is_alpha || syms[taken].is_group) && syms[taken].usage != U_DISPLAY)
+                        if (!(symbol_at(taken)->is_alpha || symbol_at(taken)->is_group) && symbol_at(taken)->usage != U_DISPLAY)
                             die("an INSPECT operand must be a DISPLAY item");
-                        o->c_sym = taken; o->c_len = syms[taken].bytes;
+                        o->c_sym = taken; o->c_len = symbol_at(taken)->bytes;
                     } else ins_operand(&o->c_sym, o->c_lab, &o->c_len);
                 } else if (is("CHARACTERS")) {
                     next();
@@ -7058,7 +7075,7 @@ static void parse_one_statement_body(void)
         next();
         int target = consume_sym();
         Node *tsub = opt_subscript();
-        if (syms[target].usage != U_DISPLAY)
+        if (symbol_at(target)->usage != U_DISPLAY)
             die("EXAMINE needs a USAGE DISPLAY item");
         int tallying = is("TALLYING");
         if (!tallying && !is("REPLACING")) die("EXAMINE wants TALLYING or REPLACING");
@@ -7136,7 +7153,7 @@ static void parse_one_statement_body(void)
          * FROM is. The record goes to the sort from the SD's area. */
         next();
         int r = consume_sym();
-        int fi = syms[r].fd_file;
+        int fi = symbol_at(r)->fd_file;
         if (fi < 0 || !files[fi].sort) die("RELEASE names something that is not a sort file's record");
         if (is("FROM")) {
             next();
@@ -7341,10 +7358,10 @@ static void parse_procedure(void)
         while (!is(".")) {
             if (nusing >= MAXLINK) limit("too many USING parameters");
             int i = consume_sym();
-            if (!syms[i].linkage)
+            if (!symbol_at(i)->linkage)
                 die("PROCEDURE DIVISION USING names an item that is not in the "
                     "LINKAGE SECTION");
-            if (syms[i].level != 1 && syms[i].level != 77)
+            if (symbol_at(i)->level != 1 && symbol_at(i)->level != 77)
                 die("PROCEDURE DIVISION USING needs a level 01 or 77 item");
             using_parm[nusing++] = i;
         }
@@ -7752,7 +7769,7 @@ static void gen_subscript(Node *sub, int reg)
         /* Relative indexing, index-name + or - integer (III-6): the index
          * holds an occurrence number, so the integer is added to it. */
         Node *l = sub->l, *r = sub->r;
-        if (!(l && l->kind == N_SYM && !l->sub && syms[l->sym].is_index))
+        if (!(l && l->kind == N_SYM && !l->sub && symbol_at(l->sym)->is_index))
             die("J + 1 as a subscript is COBOL-85; COBOL-74 allows + or - only after an "
                 "index-name");
         if (!r || r->kind != N_LIT || r->litscale != 0 || r->lit[0] == '-')
@@ -7770,7 +7787,7 @@ static void gen_subscript(Node *sub, int reg)
         return;
     }
     if (sub->kind != N_SYM) die("a subscript must be a literal or a data name");
-    const Sym *sy = &syms[sub->sym];
+    const Sym *sy = symbol_at(sub->sym);
     if (sy->scale != 0 || sy->is_alpha || sy->is_group)
         die("a subscript must be an integer data item");
     need_sym_base(sy);
@@ -7845,7 +7862,7 @@ static void field_ref_m(const Sym *sy, Node *sub, int mode, int len, int reg,
     for (Node *q = sub; q; q = q->next, lvl++) {
         int r = (lvl == 0) ? reg : 0;
         gen_subscript(q, r);
-        int elem = syms[sy->occ_chain[lvl]].elem;
+        int elem = symbol_at(sy->occ_chain[lvl])->elem;
         if (elem != 1) {
             snprintf(b, sizeof b, "%d,%s", r, intern_half(elem));
             asm_line("", "MH", b, "times element size");
@@ -7907,7 +7924,7 @@ static void gen_rrn_to_cell(const File *f)
     if (!f->rrn_via_cell || f->key_sym < 0) return;
     Sym cell; rrn_cell_sym(f, &cell);
     asm_comment("  the RELATIVE KEY into VSAM's search argument");
-    gen_load(&syms[f->key_sym], NULL, "PWK1");
+    gen_load(symbol_at(f->key_sym), NULL, "PWK1");
     gen_store(&cell, NULL, "PWK1");
 }
 static void gen_rrn_from_cell(const File *f)
@@ -7916,7 +7933,7 @@ static void gen_rrn_from_cell(const File *f)
     Sym cell; rrn_cell_sym(f, &cell);
     asm_comment("  and the number VSAM used back into the RELATIVE KEY");
     gen_load(&cell, NULL, "PWK1");
-    gen_store(&syms[f->key_sym], NULL, "PWK1");
+    gen_store(symbol_at(f->key_sym), NULL, "PWK1");
 }
 static const char *intern_const(const char *digits);
 
@@ -8403,7 +8420,7 @@ static void gen_file_status(const File *f, const char *code)
 {
     if (f->status_sym < 0) return;
     char b[128], fd[64];
-    const Sym *st = &syms[f->status_sym];
+    const Sym *st = symbol_at(f->status_sym);
     need_sym_base(st);
     field_ref(st, NULL, 2, 6, fd, sizeof fd);
     snprintf(b, sizeof b, "%s,=C'%s'", fd, code);
@@ -8417,7 +8434,7 @@ static void gen_file_status(const File *f, const char *code)
 static void gen_isam_wr_status(const File *f)
 {
     if (f->status_sym < 0) { gen_use_call(); return; }
-    need_sym_base(&syms[f->status_sym]);
+    need_sym_base(symbol_at(f->status_sym));
     char b[128], l21[16], l22[16], lend[16];
     snprintf(l21,  sizeof l21,  "L%04d", ++genlabel);
     snprintf(l22,  sizeof l22,  "L%04d", ++genlabel);
@@ -8444,7 +8461,7 @@ static void gen_isam_wr_status(const File *f)
 static void gen_isam_rd_status(const File *f, int fno)
 {
     if (f->status_sym < 0) return;
-    need_sym_base(&syms[f->status_sym]);
+    need_sym_base(symbol_at(f->status_sym));
     char b[128], l23[16], lend[16];
     snprintf(l23,  sizeof l23,  "L%04d", ++genlabel);
     snprintf(lend, sizeof lend, "L%04d", ++genlabel);
@@ -8463,7 +8480,7 @@ static void gen_vsam_status(const File *f, const char *rpl, const VsFbk *tab)
     char b[128], fd[64];
     int has_st = f->status_sym >= 0;
     if (!has_st && gen_use_decl < 0) return;
-    const Sym *st = has_st ? &syms[f->status_sym] : NULL;
+    const Sym *st = has_st ? symbol_at(f->status_sym) : NULL;
     int lok = ++gen_edited_labels, ldone = ++gen_edited_labels;
     char aok[16], adone[16];
     snprintf(aok,   sizeof aok,   "G%04d", lok);
@@ -8966,7 +8983,7 @@ static void sop_addr(const SOp *o, int use_delim, const char *slot)
     int sy = use_delim ? o->dsym : o->sym;
     Node *sb = use_delim ? o->dsub : o->sub;
     if (sy < 0) return;                      /* a constant: assembled in */
-    const Sym *y = &syms[sy];
+    const Sym *y = symbol_at(sy);
     int n = sb ? y->elem : y->bytes;
     field_ref_m(y, sb, FR_RX, n, 6, f, sizeof f);
     snprintf(b, sizeof b, "1,%s", f);
@@ -8979,17 +8996,17 @@ static int sop_len(const SOp *o, int use_delim)
     int sy = use_delim ? o->dsym : o->sym;
     if (sy < 0) return use_delim ? o->dlen : o->len;
     Node *sb = use_delim ? o->dsub : o->sub;
-    return sb ? syms[sy].elem : syms[sy].bytes;
+    return sb ? symbol_at(sy)->elem : symbol_at(sy)->bytes;
 }
 /* An integer item to a fullword cell, and back. */
 static void cell_in(int sy, Node *sb, const char *cell)
 {
     char b[64];
-    need_sym_base(&syms[sy]);
-    gen_load(&syms[sy], sb, "PWK1");
+    need_sym_base(symbol_at(sy));
+    gen_load(symbol_at(sy), sb, "PWK1");
     asm_line("", "ZAP", "DWK(8),PWK1(16)", "");
     asm_line("", "CVB", "2,DWK", "");
-    snprintf(b, sizeof b, "2,%s", cell); asm_line("", "ST", b, syms[sy].name);
+    snprintf(b, sizeof b, "2,%s", cell); asm_line("", "ST", b, symbol_at(sy)->name);
 }
 static void cell_out(int sy, Node *sb, const char *cell)
 {
@@ -8997,8 +9014,8 @@ static void cell_out(int sy, Node *sb, const char *cell)
     snprintf(b, sizeof b, "2,%s", cell); asm_line("", "L", b, "");
     asm_line("", "CVD", "2,DWK", "");
     asm_line("", "ZAP", "PWK1(16),DWK(8)", "");
-    need_sym_base(&syms[sy]);
-    gen_store(&syms[sy], sb, "PWK1");
+    need_sym_base(symbol_at(sy));
+    gen_store(symbol_at(sy), sb, "PWK1");
 }
 
 /* While a statement under ON SIZE ERROR is being generated: where a detected
@@ -9074,7 +9091,7 @@ static void expr_shape(Node *n, int tgtscale, int *scale, int *prec)
     int sl, pl, sr, pr;
     switch (n->kind) {
     case N_SYM: {
-        const Sym *y = &syms[n->sym];
+        const Sym *y = symbol_at(n->sym);
         *scale = y->scale;
         *prec = y->usage == U_COMP ? (y->bytes == 2 ? 5 : 10) : y->digits;
         break;
@@ -9163,7 +9180,7 @@ static void gen_load_t(const Sym *sy, Node *sub, const char *wk, int len)
 static int direct_sym_len(const Node *r, int maxlen)
 {
     if (r->kind != N_SYM) return 0;
-    const Sym *y = &syms[r->sym];
+    const Sym *y = symbol_at(r->sym);
     if (y->usage != U_COMP3 || y->is_group || y->elem > maxlen) return 0;
     return y->elem;
 }
@@ -9172,7 +9189,7 @@ static int direct_operand(Node *r, int scale, int anyscale, int maxlen,
                           char *out, size_t on, int *len)
 {
     if (r->kind == N_SYM) {
-        const Sym *y = &syms[r->sym];
+        const Sym *y = symbol_at(r->sym);
         if (y->usage != U_COMP3 || y->is_group || y->elem > maxlen) return 0;
         if (!anyscale && y->scale != scale) return 0;
         need_sym_base(y);
@@ -9203,8 +9220,8 @@ static int gen_expr(Node *n, int d, int tgtscale, int want)
 
     switch (n->kind) {
     case N_SYM:
-        if (leaf_full16(&syms[n->sym])) L = 16;
-        gen_load_t(&syms[n->sym], n->sub, wk, L);
+        if (leaf_full16(symbol_at(n->sym))) L = 16;
+        gen_load_t(symbol_at(n->sym), n->sub, wk, L);
         return L;
 
     case N_LIT:
@@ -9394,7 +9411,7 @@ static int gen_expr(Node *n, int d, int tgtscale, int want)
             return 16;
         }
         if (r->kind == N_NEG) die("a negative exponent is not implemented -- it has no exact decimal value");
-        if (r->kind != N_SYM || syms[r->sym].scale != 0 || syms[r->sym].is_alpha || syms[r->sym].is_group)
+        if (r->kind != N_SYM || symbol_at(r->sym)->scale != 0 || symbol_at(r->sym)->is_alpha || symbol_at(r->sym)->is_group)
             die("the exponent of ** must be an integer literal or an integer identifier");
         if (d + 2 >= 5) limit("expression nests too deeply for the work-area stack");
         int sl, pl;
@@ -9440,7 +9457,7 @@ static int gen_expr(Node *n, int d, int tgtscale, int want)
 static int expr_has_float(const Node *n)
 {
     if (!n) return 0;
-    if (n->kind == N_SYM) return IS_FLOAT(&syms[n->sym]);
+    if (n->kind == N_SYM) return IS_FLOAT(symbol_at(n->sym));
     return expr_has_float(n->l) || expr_has_float(n->r);
 }
 
@@ -9528,7 +9545,7 @@ static void gen_fexpr(Node *n, int d)
     use_float = 1;
     switch (n->kind) {
     case N_SYM: {
-        const Sym *sy = &syms[n->sym];
+        const Sym *sy = symbol_at(n->sym);
         if (IS_FLOAT(sy)) { gen_fload_sym(sy, n->sub); return; }
         if (sy->is_alpha || sy->is_group || sy->edited) die("an arithmetic operand must be numeric");
         gen_load(sy, n->sub, "PWK1");
@@ -9599,8 +9616,8 @@ static int var_len(const Sym *y) { return y->odo_tab > 0 || (y->occurs > 0 && y-
 static void gen_var_len(const Sym *y, int reg)
 {
     char b[96];
-    const Sym *t = y->odo_tab > 0 ? &syms[y->odo_tab] : y;
-    const Sym *dep = &syms[t->odo_dep];
+    const Sym *t = y->odo_tab > 0 ? symbol_at(y->odo_tab) : y;
+    const Sym *dep = symbol_at(t->odo_dep);
     int fixed = y->bytes - t->bytes;
     need_sym_base(dep);
     gen_load(dep, NULL, "PWK2");
@@ -9619,7 +9636,7 @@ static void gen_var_len(const Sym *y, int reg)
 static void gen_write_rdw(const File *f, const Sym *wrec)
 {
     char b[96];
-    const Sym *rw = &syms[f->rdw_sym];
+    const Sym *rw = symbol_at(f->rdw_sym);
     if (var_len(wrec)) {
         gen_var_len(wrec, 1);
         asm_line("", "LA", "1,4(,1)", "plus the RDW");
@@ -11437,7 +11454,7 @@ static void branch_para(int p, const char *cmt)
 static void gen_call_retcode(void)
 {
     char fr[96], b[128];
-    const Sym *rc = &syms[retcode_sym];
+    const Sym *rc = symbol_at(retcode_sym);
     need_sym_base(rc);
     field_ref_m(rc, NULL, FR_RX, 2, 6, fr, sizeof fr);
     snprintf(b, sizeof b, "15,%s", fr);
@@ -11470,7 +11487,7 @@ static const char *br_false[] = { "BNE", "BNL", "BNH", "BE", "BH", "BL" };
 static int clc_operand(const Node *n)
 {
     if (n->kind != N_SYM) return 0;
-    const Sym *y = &syms[n->sym];
+    const Sym *y = symbol_at(n->sym);
     return !y->is_group && !y->is_alpha && !y->is_88 && !y->is_index
         && y->usage == U_DISPLAY && !y->is_signed && !y->edited
         && !y->sgn_lead && !y->sgn_sep
@@ -11483,10 +11500,10 @@ static int clc_operand(const Node *n)
 static int cp_comparable(const Node *l, const Node *r)
 {
     if (l->kind != N_SYM) return 0;
-    const Sym *a = &syms[l->sym];
+    const Sym *a = symbol_at(l->sym);
     if (a->usage != U_COMP3 || a->is_group || a->is_alpha || a->edited || var_len(a)) return 0;
     if (r->kind == N_SYM) {
-        const Sym *b = &syms[r->sym];
+        const Sym *b = symbol_at(r->sym);
         return b->usage == U_COMP3 && !b->is_group && !b->is_alpha && !b->edited && !var_len(b)
             && b->scale == a->scale;
     }
@@ -11497,7 +11514,7 @@ static int cp_comparable(const Node *l, const Node *r)
 static int clc_comparable(const Node *l, const Node *r)
 {
     if (!clc_operand(l) || !clc_operand(r)) return 0;
-    const Sym *a = &syms[l->sym], *b = &syms[r->sym];
+    const Sym *a = symbol_at(l->sym), *b = symbol_at(r->sym);
     /* Same digits and same scale means the two are aligned already; without
      * that the decimal points would have to be lined up first. */
     return a->digits == b->digits && a->scale == b->scale;
@@ -11506,7 +11523,7 @@ static int clc_comparable(const Node *l, const Node *r)
 static int node_alpha(const Node *n)
 {
     if (n->kind == N_STR) return 1;
-    if (n->kind == N_SYM) return syms[n->sym].is_alpha || syms[n->sym].is_group;
+    if (n->kind == N_SYM) return symbol_at(n->sym)->is_alpha || symbol_at(n->sym)->is_group;
     return 0;
 }
 
@@ -11551,7 +11568,7 @@ static void gen_cond(Cond *c, int label, int jump_if_true)
          * acceptable characters and X'FF' everywhere else makes the whole test
          * one instruction and a branch: CC=0 means every byte was acceptable.
          * TRT sets R1 and R2 when it stops; nothing is live in them here. */
-        const Sym *sy = &syms[c->cls_sym];
+        const Sym *sy = symbol_at(c->cls_sym);
         int n = c->cls_sub ? sy->elem : sy->bytes;
         int want = jump_if_true ^ c->cls_not;   /* branch when the test holds */
         int fail = ++genlabel;
@@ -11650,7 +11667,7 @@ static void gen_cond(Cond *c, int label, int jump_if_true)
                 { const Node *t = L; L = R; R = t; rop = mirror[c->op]; }
             if (L->kind != N_SYM || !node_alpha(L))
                 die("alphanumeric comparison needs an identifier on one side");
-            const Sym *ls = &syms[L->sym];
+            const Sym *ls = symbol_at(L->sym);
             int n = L->sub ? ls->elem : ls->bytes;
             char fl[64], fr[64];
             Node zero;
@@ -11680,17 +11697,17 @@ static void gen_cond(Cond *c, int label, int jump_if_true)
                 asm_line("", jump_if_true ? br_true[rop] : br_false[rop], l, "");
                 return;
             }
-            if ((L->kind == N_SYM && var_len(&syms[L->sym]) && !L->sub) ||
-                (R->kind == N_SYM && var_len(&syms[R->sym]) && !R->sub))
+            if ((L->kind == N_SYM && var_len(symbol_at(L->sym)) && !L->sub) ||
+                (R->kind == N_SYM && var_len(symbol_at(R->sym)) && !R->sub))
                 die("comparison of an item whose length depends on an OCCURS DEPENDING ON count is not implemented; MOVE it to a fixed item first");
             if (R->kind == N_SYM && node_alpha(R)
-                && (R->sub ? syms[R->sym].elem : syms[R->sym].bytes) != n) {
+                && (R->sub ? symbol_at(R->sym)->elem : symbol_at(R->sym)->bytes) != n) {
                 /* Two items of different lengths: the shorter is space padded
                  * to the longer, II-42. Compare the common length; if equal,
                  * the longer one's tail against spaces -- on whichever side
                  * the longer one is, so the condition code reads the right
                  * way round. */
-                const Sym *rs = &syms[R->sym];
+                const Sym *rs = symbol_at(R->sym);
                 int rn = R->sub ? rs->elem : rs->bytes;
                 int mn = n < rn ? n : rn;
                 if (n > 256 || rn > 256) die("CLC is limited to 256 bytes");
@@ -11729,7 +11746,7 @@ static void gen_cond(Cond *c, int label, int jump_if_true)
                 field_ref(ls, L->sub, n, 6, fl, sizeof fl);
                 snprintf(b, sizeof b, "%s,%s", fl, sl);
             } else if (R->kind == N_SYM && node_alpha(R)) {
-                const Sym *rs = &syms[R->sym];
+                const Sym *rs = symbol_at(R->sym);
                 int rn = R->sub ? rs->elem : rs->bytes;
                 if (rn != n)
                     die("comparing alphanumeric items of different lengths is "
@@ -11744,12 +11761,12 @@ static void gen_cond(Cond *c, int label, int jump_if_true)
             /* Two packed items at one scale, or one against a literal at
              * that scale: CP on the fields themselves, whatever their
              * lengths. Nothing is moved to a work area first. */
-            const Sym *ls = &syms[c->l->sym];
+            const Sym *ls = symbol_at(c->l->sym);
             char fl[64], fr[64];
             need_sym_base(ls);
             field_ref_m(ls, c->l->sub, FR_SS_LEN, c->l->sub ? ls->elem : ls->bytes, 6, fl, sizeof fl);
             if (c->r->kind == N_SYM) {
-                const Sym *rs = &syms[c->r->sym];
+                const Sym *rs = symbol_at(c->r->sym);
                 need_sym_base(rs);
                 field_ref_m(rs, c->r->sub, FR_SS_LEN, c->r->sub ? rs->elem : rs->bytes, 7, fr, sizeof fr);
             } else packed_lit_operand(c->r->lit, c->r->litscale, ls->scale, fr, sizeof fr);
@@ -11768,7 +11785,7 @@ static void gen_cond(Cond *c, int label, int jump_if_true)
              * DISPLAY receivers are stored with an F zone forced, so the only
              * way to get here with junk is to read it from a file -- where
              * IKFCBL00 is equally silent. */
-            const Sym *ls = &syms[c->l->sym], *rs = &syms[c->r->sym];
+            const Sym *ls = symbol_at(c->l->sym), *rs = symbol_at(c->r->sym);
             char fl[64], fr[64];
             field_ref(ls, c->l->sub, ls->bytes, 6, fl, sizeof fl);
             field_ref_m(rs, c->r->sub, FR_SS_NOLEN, rs->bytes, 7, fr, sizeof fr);
@@ -11943,7 +11960,7 @@ static void emit_move(const Sym *d, Node *dsub, const Sym *sv, Node *ssub)
 /* The report's counters, addressed: LINE-COUNTER or PAGE-COUNTER. */
 static const char *rw_counter(const Report *rp, int page)
 {
-    const Sym *sy = &syms[page ? rp->pc_sym : rp->lc_sym];
+    const Sym *sy = symbol_at(page ? rp->pc_sym : rp->lc_sym);
     need_sym_base(sy);
     return sy->label;
 }
@@ -11980,7 +11997,7 @@ static void emit_report_line(int gi, const RLine *l)
     }
     for (int fi = l->first_fld; fi < l->first_fld + l->nfld; fi++) {
         RField *f = &rfields[fi];
-        const Sym *fs = &syms[f->sym];
+        const Sym *fs = symbol_at(f->sym);
         if (f->gind) {
             snprintf(lg, sizeof lg, "L%04d", ++genlabel);
             snprintf(b, sizeof b, "RGI%03d,X'00'", gi);
@@ -11988,7 +12005,7 @@ static void emit_report_line(int gi, const RLine *l)
             asm_line("", "BE", lg, "no: spaces");
         }
         if (f->src >= 0) {
-            emit_move(fs, NULL, &syms[rw_source_sym(gi, f->src)], f->sub);
+            emit_move(fs, NULL, symbol_at(rw_source_sym(gi, f->src)), f->sub);
             reset_bases();
             need_sym_base(fs);
             snprintf(b, sizeof b, "RBUF+%d(%d),%s", off + f->column - 1, fs->bytes, fs->label);
@@ -12330,7 +12347,7 @@ static void emit_report_eject(int ri)
  * (VIII 2.20.4(1)): at the wider scale, then truncated to the counter's. */
 static void emit_sum_add(int dst, int src, Node *sub)
 {
-    const Sym *d = &syms[dst], *o = &syms[src];
+    const Sym *d = symbol_at(dst), *o = symbol_at(src);
     int ws = d->scale > o->scale ? d->scale : o->scale;
     need_sym_base(d); gen_load(d, NULL, "PWK1");
     gen_rescale("PWK1", d->scale, ws);
@@ -12424,7 +12441,7 @@ static void emit_sum_reset(int ri, int k)
         if (rgroups[sm->group].report != ri) continue;
         int level = sm->reset_level ? sm->reset_level : rgroups[sm->group].ctl_level;
         if (level != k) continue;
-        const Sym *c = &syms[sm->sym];
+        const Sym *c = symbol_at(sm->sym);
         if (!any) { asm_comment(" sum counters reset at this level"); any = 1; }
         need_sym_base(c);
         field_ref(c, NULL, c->bytes, 6, f, sizeof f);
@@ -12441,7 +12458,7 @@ static void emit_save_controls(const Report *rp)
     char b[160], fd[64], fs[64];
     for (int k = 1; k <= rp->nctl; k++) {
         if (rp->ctl_sym[k] < 0) continue;
-        const Sym *o = &syms[rp->ctl_sym[k]], *c = &syms[rp->ctl_clone[k]];
+        const Sym *o = symbol_at(rp->ctl_sym[k]), *c = symbol_at(rp->ctl_clone[k]);
         need_sym_base(o); need_sym_base(c);
         field_ref_m(c, NULL, FR_SS_LEN, c->bytes, 6, fd, sizeof fd);
         field_ref_m(o, NULL, FR_SS_NOLEN, o->bytes, 7, fs, sizeof fs);
@@ -12461,7 +12478,7 @@ static void emit_sense_break(const Report *rp, const char *lbrk)
     char b[160], fl[64], fr[64], lk[16];
     for (int k = 1; k <= rp->nctl; k++) {
         if (rp->ctl_sym[k] < 0) continue;
-        const Sym *o = &syms[rp->ctl_sym[k]], *c = &syms[rp->ctl_clone[k]];
+        const Sym *o = symbol_at(rp->ctl_sym[k]), *c = symbol_at(rp->ctl_clone[k]);
         snprintf(lk, sizeof lk, "L%04d", ++genlabel);
         if (o->is_group || o->is_alpha) {
             need_sym_base(o); need_sym_base(c);
@@ -12684,7 +12701,7 @@ static void gen_stop_run(int has_display, int goback)
          * and R0-R12 come back individually and R15 is left alone,
          * which is what IBM's own epilogue does. */
         char rf[96], rb[128];
-        field_ref_m(&syms[retcode_sym], NULL, FR_RX, 2, 6, rf, sizeof rf);
+        field_ref_m(symbol_at(retcode_sym), NULL, FR_RX, 2, 6, rf, sizeof rf);
         snprintf(rb, sizeof rb, "15,%s", rf);
         asm_line("", "LH", rb, "RETURN-CODE -> the step's condition code");
     } else if (!goback)
@@ -12782,8 +12799,8 @@ static void generate(void)
             char b2[64];
             snprintf(b2, sizeof b2, "0,%d(0,1)", k * 4);
             asm_line("", "L", b2, "");
-            snprintf(b2, sizeof b2, "0,PBL%04d", syms[using_parm[k]].link_area);
-            asm_line("", "ST", b2, syms[using_parm[k]].name);
+            snprintf(b2, sizeof b2, "0,PBL%04d", symbol_at(using_parm[k])->link_area);
+            asm_line("", "ST", b2, symbol_at(using_parm[k])->name);
         }
     }
     if (curdate_sym >= 0) {
@@ -12791,7 +12808,7 @@ static void generate(void)
          * reference; this does not, which for a batch report is arguably the
          * better answer -- every page carries the same date even if the run
          * crosses midnight. Worth knowing rather than assuming. */
-        const Sym *cd = &syms[curdate_sym];
+        const Sym *cd = symbol_at(curdate_sym);
         char fr[64];
         asm_comment(" CURRENT-DATE, from the system clock");
         need_sym_base(cd);
@@ -12914,7 +12931,7 @@ static void generate(void)
         }
         if (st->tod_refresh) {
             /* COBADT's TIME is HHMMSSth into ZWK; the register is the first six. */
-            const Sym *td = &syms[tod_sym];
+            const Sym *td = symbol_at(tod_sym);
             char fr[64];
             use_adt = 1;
             asm_comment(" TIME-OF-DAY, from the clock");
@@ -13122,7 +13139,7 @@ static void generate(void)
                     snprintf(b, sizeof b, "%sO(2),%sO", f->pbuf, f->pbuf);
                     asm_line("", "XC", b, "no lines owed from before");
                     if (f->linage) {
-                        const Sym *lc = &syms[f->lc_sym];
+                        const Sym *lc = symbol_at(f->lc_sym);
                         need_sym_base(lc);
                         snprintf(b, sizeof b, "%s(2),=H'1'", lc->label);
                         asm_line("", "MVC", b, "LINAGE-COUNTER = 1 at OPEN");
@@ -13213,8 +13230,8 @@ static void generate(void)
                 asm_line("", "XC", b, "clear the ECB before each READ");
                 snprintf(b, sizeof b, "DB%03d+24(2),DB%03d+24", st->dst, st->dst);
                 asm_line("", "XC", b, "and the exception code");
-                need_sym_base(&syms[f->nominal_sym]);
-                snprintf(b, sizeof b, "1,%s", syms[f->nominal_sym].label);
+                need_sym_base(symbol_at(f->nominal_sym));
+                snprintf(b, sizeof b, "1,%s", symbol_at(f->nominal_sym)->label);
                 asm_line("", "LA", b, "NOMINAL KEY");
                 snprintf(b, sizeof b, "1,DB%03d+20", st->dst);
                 asm_line("", "ST", b, "into the DECB");
@@ -13240,9 +13257,9 @@ static void generate(void)
                  * address inside the block just read. */
                 snprintf(b, sizeof b, "1,DB%03d+16", st->dst);
                 asm_line("", "L", b, "record pointer word");
-                need_sym_base(&syms[f->rec_sym]);
+                need_sym_base(symbol_at(f->rec_sym));
                 if (f->reclen > 256) {
-                    snprintf(b, sizeof b, "2,%s", syms[f->rec_sym].label);
+                    snprintf(b, sizeof b, "2,%s", symbol_at(f->rec_sym)->label);
                     asm_line("", "LA", b, "the FD area");
                     snprintf(b, sizeof b, "3,%s", intern_half(f->reclen));
                     asm_line("", "LH", b, "");
@@ -13250,14 +13267,14 @@ static void generate(void)
                     asm_line("", "LR", "5,3", "");
                     asm_line("", "MVCL", "2,4", "block-relative record into the FD area (#38)");
                 } else {
-                    snprintf(b, sizeof b, "%s(%d),0(1)", syms[f->rec_sym].label, f->reclen);
+                    snprintf(b, sizeof b, "%s(%d),0(1)", symbol_at(f->rec_sym)->label, f->reclen);
                     asm_line("", "MVC", b, "block-relative record into the FD area");
                 }
                 if (st->src >= 0) {
-                    const Sym *t = &syms[st->src];
+                    const Sym *t = symbol_at(st->src);
                     asm_comment("  INTO: only reached when a record was found");
-                    need_sym_base(t); need_sym_base(&syms[f->rec_sym]);
-                    gen_move_alpha(t, NULL, &syms[f->rec_sym], NULL);
+                    need_sym_base(t); need_sym_base(symbol_at(f->rec_sym));
+                    gen_move_alpha(t, NULL, symbol_at(f->rec_sym), NULL);
                 }
                 gen_file_status(f, "00");
                 asm_line("", "B", lc, "");
@@ -13332,7 +13349,7 @@ static void generate(void)
                     asm_line("", "LTR", "15,15", "");
                     asm_line("", "BZ", aok, "");
                     if (f->status_sym >= 0) {
-                        const Sym *st2 = &syms[f->status_sym];
+                        const Sym *st2 = symbol_at(f->status_sym);
                         char fd[64];
                         need_sym_base(st2);
                         field_ref(st2, NULL, 2, 6, fd, sizeof fd);
@@ -13356,10 +13373,10 @@ static void generate(void)
                 gen_vsam_status(f, rn, rtab);
                 if (f->org == 2) gen_rrn_from_cell(f);
                 if (st->src >= 0) {
-                    const Sym *t = &syms[st->src];
+                    const Sym *t = symbol_at(st->src);
                     asm_comment("  INTO: only reached when a record was read");
-                    need_sym_base(t); need_sym_base(&syms[f->rec_sym]);
-                    gen_move_alpha(t, NULL, &syms[f->rec_sym], NULL);
+                    need_sym_base(t); need_sym_base(symbol_at(f->rec_sym));
+                    gen_move_alpha(t, NULL, symbol_at(f->rec_sym), NULL);
                 }
                 asm_line("", "B", lc, "");
                 asm_line(le, "DS", "0H", bykey ? "INVALID KEY" : "AT END");
@@ -13380,7 +13397,7 @@ static void generate(void)
             }
             snprintf(b, sizeof b, "1,%s", le);       asm_line("", "LA", b, "this READ's AT END");
             snprintf(b, sizeof b, "1,7,%s+33", f->label); asm_line("", "STCM", b, "into DCBEODAD");
-            need_sym_base(&syms[f->rec_sym]);
+            need_sym_base(symbol_at(f->rec_sym));
             if (f->update) {
                 /* Locate mode: GET returns R1 pointing at the record inside
                  * the access method's buffer. Keep that pointer -- a REWRITE
@@ -13392,29 +13409,29 @@ static void generate(void)
                 asm_line("", "ST", b, "remember where the record sits");
                 if (f->varrec) {
                     /* The record and its RDW, as long as the RDW says. */
-                    need_sym_base(&syms[f->rdw_sym]);
-                    snprintf(b, sizeof b, "2,%s", syms[f->rdw_sym].label); asm_line("", "LA", b, "the RDW cell");
+                    need_sym_base(symbol_at(f->rdw_sym));
+                    snprintf(b, sizeof b, "2,%s", symbol_at(f->rdw_sym)->label); asm_line("", "LA", b, "the RDW cell");
                     asm_line("", "LH", "3,0(0,1)", "the record's length, RDW included");
                     asm_line("", "LR", "4,1", "");
                     asm_line("", "LR", "5,3", "");
                     asm_line("", "MVCL", "2,4", "into the record area");
                 } else {
-                    snprintf(b, sizeof b, "%s(%d),0(1)", syms[f->rec_sym].label, f->reclen);
+                    snprintf(b, sizeof b, "%s(%d),0(1)", symbol_at(f->rec_sym)->label, f->reclen);
                     asm_line("", "MVC", b, "into the record area");
                 }
             } else if (f->varrec) {
-                need_sym_base(&syms[f->rdw_sym]);
-                snprintf(b, sizeof b, "%s,%s", f->label, syms[f->rdw_sym].label);
+                need_sym_base(symbol_at(f->rdw_sym));
+                snprintf(b, sizeof b, "%s,%s", f->label, symbol_at(f->rdw_sym)->label);
                 asm_line("", "GET", b, "QSAM move mode: RDW, then the record");
             } else {
-                snprintf(b, sizeof b, "%s,%s", f->label, syms[f->rec_sym].label);
+                snprintf(b, sizeof b, "%s,%s", f->label, symbol_at(f->rec_sym)->label);
                 asm_line("", "GET", b, "QSAM move mode");
             }
             if (st->src >= 0) {
-                const Sym *t = &syms[st->src];
+                const Sym *t = symbol_at(st->src);
                 asm_comment("  INTO: only reached when a record was read");
-                need_sym_base(t); need_sym_base(&syms[f->rec_sym]);
-                gen_move_alpha(t, NULL, &syms[f->rec_sym], NULL);
+                need_sym_base(t); need_sym_base(symbol_at(f->rec_sym));
+                gen_move_alpha(t, NULL, symbol_at(f->rec_sym), NULL);
             }
             gen_file_status(f, "00");
             asm_line("", "B", lc, "");
@@ -13449,7 +13466,7 @@ static void generate(void)
                 int any = 0; char f[64];
                 for (int i = 0; i < nrsum; i++) {
                     if (rgroups[rsums[i].group].report != st->dst) continue;
-                    const Sym *c = &syms[rsums[i].sym];
+                    const Sym *c = symbol_at(rsums[i].sym);
                     if (!any) { asm_comment(" sum counters to zero, 3.2.4(1)a"); any = 1; }
                     need_sym_base(c);
                     field_ref(c, NULL, c->bytes, 6, f, sizeof f);
@@ -13582,7 +13599,7 @@ static void generate(void)
             break;
         }
         case ST_STRING: {
-            const Sym *d = &syms[st->dst];
+            const Sym *d = symbol_at(st->dst);
             int si = (int)(st - stmts);
             char blk[12], cell[12], slot[24];
             snprintf(blk, sizeof blk, "SB%04d", si);
@@ -13643,7 +13660,7 @@ static void generate(void)
             break;
         }
         case ST_UNSTRING: {
-            const Sym *sv = &syms[st->src];
+            const Sym *sv = symbol_at(st->src);
             int si = (int)(st - stmts);
             char blk[12], pcell[12], tcell[12], slot[24];
             snprintf(blk, sizeof blk, "UB%04d", si);
@@ -13674,9 +13691,9 @@ static void generate(void)
             }
             for (int k = 0; k < st->sop_n; k++) {
                 const SOp *o = &sops[st->sop_first + k];
-                const Sym *r = &syms[o->sym];
+                const Sym *r = symbol_at(o->sym);
                 int rl = o->sub ? r->elem : r->bytes;
-                int il = o->insym >= 0 ? (o->insub ? syms[o->insym].elem : syms[o->insym].bytes) : 0;
+                int il = o->insym >= 0 ? (o->insub ? symbol_at(o->insym)->elem : symbol_at(o->insym)->bytes) : 0;
                 pend("", "DC", "AL4(0)", r->name);
                 snprintf(b, sizeof b, "AL2(%d),AL2(%d)", rl, il); pend("", "DC", b, "length, DELIMITER IN length");
                 pend("", "DC", "AL4(0)", o->insym >= 0 ? "DELIMITER IN, stored at run time" : "no DELIMITER IN");
@@ -13736,7 +13753,7 @@ static void generate(void)
             break;
         }
         case ST_GODEP: {
-            const Sym *v = &syms[st->src];
+            const Sym *v = symbol_at(st->src);
             char lt[16], lx[16];
             snprintf(lt, sizeof lt, "L%04d", ++genlabel);
             snprintf(lx, sizeof lx, "L%04d", ++genlabel);
@@ -13782,11 +13799,11 @@ static void generate(void)
              * CH for alphanumerics, groups and edited items, ZD for DISPLAY
              * numerics, PD for COMP-3 and FI (signed binary) for COMP. */
             const File *sf = &files[st->dst];
-            const Sym *rec = &syms[sf->rec_sym];
+            const Sym *rec = symbol_at(sf->rec_sym);
             char fl[512]; int fn = 0;
             fn += snprintf(fl + fn, sizeof fl - fn, " SORT FIELDS=(");
             for (int k = 0; k < st->ndop; k++) {
-                const Sym *ks = &syms[st->dop[k].sym];
+                const Sym *ks = symbol_at(st->dop[k].sym);
                 const char *fmt = (ks->is_alpha || ks->is_group || ks->edited) ? "CH"
                                 : ks->usage == U_COMP3 ? "PD" : ks->usage == U_COMP ? "FI" : "ZD";
                 fn += snprintf(fl + fn, sizeof fl - fn, "%s%04d,%03d,%s,%c", k ? "," : "",
@@ -13846,7 +13863,7 @@ static void generate(void)
             if (sortsize_sym >= 0) {
                 /* SIZE=E from SORT-FILE-SIZE, or no SIZE when it is not
                  * positive. The end address in the list says which. */
-                const Sym *zs = &syms[sortsize_sym];
+                const Sym *zs = symbol_at(sortsize_sym);
                 char fr[64], lno[16], lset[16];
                 snprintf(lno, sizeof lno, "L%04d", ++genlabel);
                 snprintf(lset, sizeof lset, "L%04d", ++genlabel);
@@ -13876,7 +13893,7 @@ static void generate(void)
             if (use_merge) asm_line("", "MVC", "MRGNXT(4),MRGSV2", "");
             reset_bases();
             {
-                const Sym *rs = &syms[sortret_sym];
+                const Sym *rs = symbol_at(sortret_sym);
                 char fr[64];
                 need_sym_base(rs);
                 field_ref_m(rs, NULL, FR_RX, 2, 6, fr, sizeof fr);
@@ -13888,7 +13905,7 @@ static void generate(void)
             break;
         }
         case ST_RELEASE: {
-            const Sym *rec = &syms[files[st->dst].rec_sym];
+            const Sym *rec = symbol_at(files[st->dst].rec_sym);
             char fr[64], lr[16];
             snprintf(lr, sizeof lr, "L%04d", ++genlabel);
             asm_comment(" RELEASE: the record to the sort, and back here for the next");
@@ -13905,7 +13922,7 @@ static void generate(void)
             break;
         }
         case ST_RETURN: {
-            const Sym *rec = &syms[files[st->dst].rec_sym];
+            const Sym *rec = symbol_at(files[st->dst].rec_sym);
             char le[16], lc[16], lr[16], lt[16], fr[64];
             snprintf(le, sizeof le, "L%04d", st->lab1);
             snprintf(lc, sizeof lc, "L%04d", st->lab2);
@@ -13956,7 +13973,7 @@ static void generate(void)
             if (use_merge) { asm_line(lgot, "DS", "0H", ""); reset_bases(); }
             if (st->src >= 0) {
                 asm_comment("  INTO: only reached when a record was returned");
-                emit_move(&syms[st->src], st->ssub, rec, NULL);
+                emit_move(symbol_at(st->src), st->ssub, rec, NULL);
             }
             asm_line("", "B", lc, "");
             asm_line(le, "DS", "0H", "AT END");
@@ -13977,7 +13994,7 @@ static void generate(void)
         case ST_MERGE: {
             Merge *mg = &merges[st->dst];
             const File *sf = &files[mg->sd];
-            const Sym *rec = &syms[sf->rec_sym];
+            const Sym *rec = symbol_at(sf->rec_sym);
             char mf[16], ma[16], mt[16], fr[64], l[16];
             snprintf(mf, sizeof mf, "MRGF%03d", st->dst);
             snprintf(ma, sizeof ma, "MRGA%03d", st->dst);
@@ -13999,7 +14016,7 @@ static void generate(void)
                 snprintf(b, sizeof b, "%s(16),%s", mf, mf);
                 asm_line("", "XC", b, "no file at end");
                 for (int i = 0; i < mg->n; i++) {
-                    const Sym *ri = &syms[files[mg->f[i]].rec_sym];
+                    const Sym *ri = symbol_at(files[mg->f[i]].rec_sym);
                     field_ref_m(ri, NULL, FR_SS_NOLEN, ri->bytes, 6, fr, sizeof fr);
                     snprintf(b, sizeof b, "1,%s", fr); asm_line("", "LA", b, files[mg->f[i]].name);
                     snprintf(b, sizeof b, "1,%s+%d", ma, 4 * i); asm_line("", "ST", b, "");
@@ -14102,7 +14119,7 @@ static void generate(void)
                 asm_line(lcmp, "DS", "0H", "candidate before the best?");
                 const Stmt *ks0 = &stmts[mg->sti];
                 for (int k = 0; k < ks0->ndop; k++) {
-                    const Sym *ks = &syms[ks0->dop[k].sym];
+                    const Sym *ks = symbol_at(ks0->dop[k].sym);
                     int desc = ks0->dop[k].litlen;
                     int off = ks->offset - rec->offset, len = ks->bytes;
                     if (ks->is_alpha || ks->is_group || ks->edited) {
@@ -14146,7 +14163,7 @@ static void generate(void)
                  * a sort that went well. */
                 asm_line("", "SR", "1,1", "");
                 asm_line("", "ST", "1,MRGNXT", "the MERGE is over");
-                const Sym *rs = &syms[sortret_sym];
+                const Sym *rs = symbol_at(sortret_sym);
                 field_ref_m(rs, NULL, FR_RX, 2, 6, fr, sizeof fr);
                 snprintf(b, sizeof b, "1,%s", fr); asm_line("", "STH", b, "SORT-RETURN");
                 reset_bases();
@@ -14156,7 +14173,7 @@ static void generate(void)
             break;
         }
         case ST_ACCEPT: {
-            const Sym *d = &syms[st->dst];
+            const Sym *d = symbol_at(st->dst);
             int n = st->dsub ? d->elem : d->bytes;
             char fd[64];
             if (st->acc_from >= 1 && st->acc_from <= 3) {
@@ -14225,11 +14242,11 @@ static void generate(void)
             char wle[16], wlc[16];
             snprintf(wle, sizeof wle, "L%04d", st->lab1);
             snprintf(wlc, sizeof wlc, "L%04d", st->lab2);
-            const Sym *wrec = &syms[st->rec >= 0 ? st->rec : f->rec_sym];
+            const Sym *wrec = symbol_at(st->rec >= 0 ? st->rec : f->rec_sym);
             snprintf(b, sizeof b, " WRITE %s", wrec->name);
             asm_comment(b);
             if (st->src >= 0) {
-                const Sym *sv = &syms[st->src];
+                const Sym *sv = symbol_at(st->src);
                 asm_comment("  FROM: fill the record area first");
                 need_sym_base(wrec); need_sym_base(sv);
                 gen_move_alpha(wrec, NULL, sv, st->ssub);
@@ -14240,7 +14257,7 @@ static void generate(void)
                  * written, or a cluster with no room to extend, come back as
                  * feedback codes rather than an abend -- which is exactly what
                  * COBOL's INVALID KEY is for. */
-                need_sym_base(&syms[f->rec_sym]);
+                need_sym_base(symbol_at(f->rec_sym));
                 char wn[10]; rpl_name(f, 1, wn, sizeof wn);
                 if (f->org == 2 && f->access != 0) gen_rrn_to_cell(f);
                 /* A DYNAMIC relative file not opened I-O writes through its
@@ -14285,8 +14302,8 @@ static void generate(void)
                 asm_line("", "MVI", "ISFLG,X'00'", "");
                 snprintf(b, sizeof b, "%s+80(2),%s+80", f->label, f->label);
                 asm_line("", "XC", b, "clear DCBEXCD before each PUT");
-                need_sym_base(&syms[f->rec_sym]);
-                snprintf(b, sizeof b, "%s,%s", f->label, syms[f->rec_sym].label);
+                need_sym_base(symbol_at(f->rec_sym));
+                snprintf(b, sizeof b, "%s,%s", f->label, symbol_at(f->rec_sym)->label);
                 asm_line("", "PUT", b, "QISAM load");
                 asm_line("", "CLI", "ISFLG,X'00'", "sequence or duplicate?");
                 asm_line("", "BNE", wle, "");
@@ -14315,8 +14332,8 @@ static void generate(void)
                 if (st->adv_before && st->adv == 0 && st->adv_sym < 0) adv = -1013;
                 if (f->varrec) gen_write_rdw(f, wrec);
                 if (st->adv_sym >= 0) {
-                    need_sym_base(&syms[st->adv_sym]);
-                    gen_load(&syms[st->adv_sym], st->adv_sub, "PWK1");
+                    need_sym_base(symbol_at(st->adv_sym));
+                    gen_load(symbol_at(st->adv_sym), st->adv_sub, "PWK1");
                     asm_line("", "ZAP", "DWK(8),PWK1(16)", "");
                     asm_line("", "CVB", "1,DWK", "ADVANCING identifier LINES");
                     if (st->adv_before) {
@@ -14350,7 +14367,7 @@ static void generate(void)
             if (f->varrec) {
                 /* The RDW carries the length of the record description named
                  * (IV-33: that is the record written), plus its own four. */
-                const Sym *rw = &syms[f->rdw_sym];
+                const Sym *rw = symbol_at(f->rdw_sym);
                 gen_write_rdw(f, wrec);
                 need_sym_base(rw);
                 snprintf(b, sizeof b, "%s,%s", f->label, rw->label);
@@ -14358,8 +14375,8 @@ static void generate(void)
                 gen_file_status(f, "00");
                 break;
             }
-            need_sym_base(&syms[f->rec_sym]);
-            snprintf(b, sizeof b, "%s,%s", f->label, syms[f->rec_sym].label);
+            need_sym_base(symbol_at(f->rec_sym));
+            snprintf(b, sizeof b, "%s,%s", f->label, symbol_at(f->rec_sym)->label);
             asm_line("", "PUT", b, "");
             gen_file_status(f, "00");
             break;
@@ -14383,7 +14400,7 @@ static void generate(void)
              * the next-contiguous position, a live flag, a tally, the
              * operand addresses -- so nothing inside the loop needs a base
              * register loaded. */
-            const Sym *sy = &syms[st->dst];
+            const Sym *sy = symbol_at(st->dst);
             int n = st->dsub ? sy->elem : sy->bytes;
             char f[64], g[64];
             snprintf(b, sizeof b, " INSPECT %s", sy->name);
@@ -14414,16 +14431,16 @@ static void generate(void)
                     if (!chars) {
                         if (o->c_len > 4095) die("an INSPECT operand longer than 4095 bytes is not implemented");
                         if (o->c_sym >= 0) {
-                            need_sym_base(&syms[o->c_sym]);
-                            field_ref_m(&syms[o->c_sym], NULL, FR_SS_NOLEN, o->c_len, 2, g, sizeof g);
+                            need_sym_base(symbol_at(o->c_sym));
+                            field_ref_m(symbol_at(o->c_sym), NULL, FR_SS_NOLEN, o->c_len, 2, g, sizeof g);
                         } else snprintf(g, sizeof g, "%s", o->c_lab);
                         snprintf(b, sizeof b, "4,%s", g); asm_line("", "LA", b, "the string looked for");
                         snprintf(b, sizeof b, "4,INSOPA+%d", 4 * j); asm_line("", "ST", b, "");
                     }
                     if (pass == 1) {
                         if (o->by_sym >= 0) {
-                            need_sym_base(&syms[o->by_sym]);
-                            field_ref_m(&syms[o->by_sym], NULL, FR_SS_NOLEN, o->by_len, 2, g, sizeof g);
+                            need_sym_base(symbol_at(o->by_sym));
+                            field_ref_m(symbol_at(o->by_sym), NULL, FR_SS_NOLEN, o->by_len, 2, g, sizeof g);
                         } else snprintf(g, sizeof g, "%s", o->by_lab);
                         snprintf(b, sizeof b, "4,%s", g); asm_line("", "LA", b, "the replacement");
                         snprintf(b, sizeof b, "4,INSOPB+%d", 4 * j); asm_line("", "ST", b, "");
@@ -14437,8 +14454,8 @@ static void generate(void)
                         snprintf(lls, sizeof lls, "L%04d", ++genlabel);  snprintf(llf, sizeof llf, "L%04d", ++genlabel);
                         snprintf(llnf, sizeof llnf, "L%04d", ++genlabel); snprintf(llgo, sizeof llgo, "L%04d", ++genlabel);
                         if (o->bf_sym >= 0) {
-                            need_sym_base(&syms[o->bf_sym]);
-                            field_ref_m(&syms[o->bf_sym], NULL, FR_SS_NOLEN, o->bf_len, 2, g, sizeof g);
+                            need_sym_base(symbol_at(o->bf_sym));
+                            field_ref_m(symbol_at(o->bf_sym), NULL, FR_SS_NOLEN, o->bf_len, 2, g, sizeof g);
                         } else snprintf(g, sizeof g, "%s", o->bf_lab);
                         asm_line("", "LR", "3,7", "");
                         asm_line(lls, "LR", "4,5", "");
@@ -14535,9 +14552,9 @@ static void generate(void)
                         snprintf(b, sizeof b, "4,INSTLY+%d", 4 * j); asm_line("", "L", b, "");
                         asm_line("", "CVD", "4,DWK", "");
                         asm_line("", "ZAP", "PWK1(16),DWK(8)", "");
-                        gen_load(&syms[o->tally], NULL, "PWK2");
+                        gen_load(symbol_at(o->tally), NULL, "PWK2");
                         asm_line("", "AP", "PWK1(16),PWK2(16)", "TALLYING adds");
-                        gen_store(&syms[o->tally], NULL, "PWK1");
+                        gen_store(symbol_at(o->tally), NULL, "PWK1");
                     }
                 }
             }
@@ -14581,8 +14598,8 @@ static void generate(void)
             if (st->src == 2) {
                 if (f->org == 2) {
                     if (f->rrn_via_cell) { rrn_cell_sym(f, &cell); arg = &cell; }
-                    else arg = &syms[f->key_sym];
-                } else arg = &syms[st->altkey ? f->alt_sym[st->altkey - 1] : f->key_sym];
+                    else arg = symbol_at(f->key_sym);
+                } else arg = symbol_at(st->altkey ? f->alt_sym[st->altkey - 1] : f->key_sym);
                 if (arg->bytes > 255) die("START KEY IS GREATER THAN: the key is over 255 bytes");
                 snprintf(save, sizeof save, "SKG%04d", ++genlabel);
                 snprintf(lmax, sizeof lmax, "L%04d", ++genlabel);
@@ -14653,7 +14670,7 @@ static void generate(void)
             snprintf(wle, sizeof wle, "L%04d", st->lab1);
             snprintf(wlc, sizeof wlc, "L%04d", st->lab2);
             snprintf(b, sizeof b, " %s %s", erase ? "DELETE" : "REWRITE",
-                     erase ? f->name : syms[f->rec_sym].name);
+                     erase ? f->name : symbol_at(f->rec_sym)->name);
             asm_comment(b);
             if (!f->opened_io)
                 die("REWRITE and DELETE need the file opened I-O");
@@ -14664,25 +14681,25 @@ static void generate(void)
                  * was read. Nothing here knows or cares whether the dataset is
                  * blocked. */
                 if (st->src >= 0) {
-                    const Sym *sv = &syms[st->src];
+                    const Sym *sv = symbol_at(st->src);
                     asm_comment("  FROM: fill the record area first");
-                    need_sym_base(&syms[f->rec_sym]); need_sym_base(sv);
-                    gen_move_alpha(&syms[f->rec_sym], NULL, sv, NULL);
+                    need_sym_base(symbol_at(f->rec_sym)); need_sym_base(sv);
+                    gen_move_alpha(symbol_at(f->rec_sym), NULL, sv, NULL);
                 }
-                need_sym_base(&syms[f->rec_sym]);
+                need_sym_base(symbol_at(f->rec_sym));
                 snprintf(b, sizeof b, "1,U%03d", st->dst);
                 asm_line("", "L", b, "where the last READ left the record");
                 if (f->varrec) {
                     /* The record goes back at the length it was read with:
                      * IV-29, the rewritten record is the same size. */
-                    need_sym_base(&syms[f->rdw_sym]);
+                    need_sym_base(symbol_at(f->rdw_sym));
                     asm_line("", "LR", "2,1", "");
                     asm_line("", "LH", "3,0(0,1)", "the length in the buffer's RDW");
-                    snprintf(b, sizeof b, "4,%s", syms[f->rdw_sym].label); asm_line("", "LA", b, "");
+                    snprintf(b, sizeof b, "4,%s", symbol_at(f->rdw_sym)->label); asm_line("", "LA", b, "");
                     asm_line("", "LR", "5,3", "");
                     asm_line("", "MVCL", "2,4", "back into the buffer");
                 } else {
-                    snprintf(b, sizeof b, "0(%d,1),%s", f->reclen, syms[f->rec_sym].label);
+                    snprintf(b, sizeof b, "0(%d,1),%s", f->reclen, symbol_at(f->rec_sym)->label);
                     asm_line("", "MVC", b, "back into the buffer");
                 }
                 asm_line("", "PUTX", f->label, "write that block back");
@@ -14694,10 +14711,10 @@ static void generate(void)
                 die("a record cannot be deleted from a VSAM ESDS -- entry "
                     "sequence is fixed once written");
             if (st->src >= 0) {
-                const Sym *sv = &syms[st->src];
+                const Sym *sv = symbol_at(st->src);
                 asm_comment("  FROM: fill the record area first");
-                need_sym_base(&syms[f->rec_sym]); need_sym_base(sv);
-                gen_move_alpha(&syms[f->rec_sym], NULL, sv, NULL);
+                need_sym_base(symbol_at(f->rec_sym)); need_sym_base(sv);
+                gen_move_alpha(symbol_at(f->rec_sym), NULL, sv, NULL);
             }
             char un[10]; rpl_name(f, 0, un, sizeof un);
             if (f->access != 0) {
@@ -14707,7 +14724,7 @@ static void generate(void)
                  * around a copy of the record area, which the GET would
                  * otherwise overwrite with the stored record. A key VSAM
                  * cannot find is feedback 16, status 23 (#37). */
-                const Sym *rs = &syms[f->rec_sym];
+                const Sym *rs = symbol_at(f->rec_sym);
                 need_sym_base(rs);
                 if (f->reclen > 256) {
                     snprintf(b, sizeof b, "2,%sS", f->label); asm_line("", "LA", b, "");
@@ -14747,7 +14764,7 @@ static void generate(void)
              * last GET returned (or the GET just above), and that is the one
              * acted on -- which is why changing the key first is an error
              * rather than a move. */
-            need_sym_base(&syms[f->rec_sym]);
+            need_sym_base(symbol_at(f->rec_sym));
             snprintf(b, sizeof b, "RPL=%s", un);
             asm_line("", erase ? "ERASE" : "PUT", b,
                      erase ? "erase the held record" : "put the held record back");
@@ -14776,15 +14793,15 @@ static void generate(void)
 
             int looping = (st->cond != NULL) || (st->times_expr != NULL);
             if (st->vary_sym >= 0)
-                emit_set_from_expr(&syms[st->vary_sym], st->vary_from, 0);
+                emit_set_from_expr(symbol_at(st->vary_sym), st->vary_from, 0);
             if (st->vary2_sym >= 0) {
                 /* VARYING ... AFTER: every level starts from its FROM. Then
                  * the outermost condition ends the whole thing; an inner
                  * condition true resets its own level, augments the level
                  * above, and retests from there; the body runs only when
                  * every condition is false, and augments the innermost. */
-                emit_set_from_expr(&syms[st->vary2_sym], st->vary2_from, 0);
-                if (st->vary3_sym >= 0) emit_set_from_expr(&syms[st->vary3_sym], st->vary3_from, 0);
+                emit_set_from_expr(symbol_at(st->vary2_sym), st->vary2_from, 0);
+                if (st->vary3_sym >= 0) emit_set_from_expr(symbol_at(st->vary3_sym), st->vary3_from, 0);
                 int l1 = ++genlabel, l2 = ++genlabel, l3 = ++genlabel, lr2 = ++genlabel, lr3 = ++genlabel, lx = ++genlabel;
                 char s1[16], s2[16], s3[16], sr2[16], sr3[16], sx[16];
                 snprintf(s1, sizeof s1, "L%04d", l1); snprintf(s2, sizeof s2, "L%04d", l2);
@@ -14806,19 +14823,19 @@ static void generate(void)
                 reset_bases();
                 perform_return(x, nret);
                 if (st->vary3_sym >= 0) {
-                    emit_set_from_expr(&syms[st->vary3_sym], st->vary3_by, 1);
+                    emit_set_from_expr(symbol_at(st->vary3_sym), st->vary3_by, 1);
                     asm_line("", "B", s3, "");
                     asm_line(sr3, "DS", "0H", "innermost done: reset it, step the middle"); reset_bases();
-                    emit_set_from_expr(&syms[st->vary3_sym], st->vary3_from, 0);
-                    emit_set_from_expr(&syms[st->vary2_sym], st->vary2_by, 1);
+                    emit_set_from_expr(symbol_at(st->vary3_sym), st->vary3_from, 0);
+                    emit_set_from_expr(symbol_at(st->vary2_sym), st->vary2_by, 1);
                     asm_line("", "B", s2, "");
                 } else {
-                    emit_set_from_expr(&syms[st->vary2_sym], st->vary2_by, 1);
+                    emit_set_from_expr(symbol_at(st->vary2_sym), st->vary2_by, 1);
                     asm_line("", "B", s2, "");
                 }
                 asm_line(sr2, "DS", "0H", "AFTER level done: reset it, step the outer"); reset_bases();
-                emit_set_from_expr(&syms[st->vary2_sym], st->vary2_from, 0);
-                emit_set_from_expr(&syms[st->vary_sym], st->vary_by, 1);
+                emit_set_from_expr(symbol_at(st->vary2_sym), st->vary2_from, 0);
+                emit_set_from_expr(symbol_at(st->vary_sym), st->vary_by, 1);
                 asm_line("", "B", s1, "");
                 asm_line(sx, "DS", "0H", ""); reset_bases();
                 break;
@@ -14854,7 +14871,7 @@ static void generate(void)
             perform_return(x, nret);
 
             if (st->vary_sym >= 0)
-                emit_set_from_expr(&syms[st->vary_sym], st->vary_by, 1);
+                emit_set_from_expr(symbol_at(st->vary_sym), st->vary_by, 1);
             if (st->times_expr) {
                 snprintf(b, sizeof b, "2,%s", pt); asm_line("", "L", b, "");
                 asm_line("", "BCTR", "2,0", "");
@@ -14868,8 +14885,8 @@ static void generate(void)
             break;
         }
         case ST_SEARCH: {
-            const Sym *tb = &syms[st->dst];
-            const Sym *ix = &syms[tb->index_sym];
+            const Sym *tb = symbol_at(st->dst);
+            const Sym *ix = symbol_at(tb->index_sym);
             if (st->serial) {
                 char lp[16], le[16], fx[64];
                 int ltop = ++genlabel;
@@ -14885,7 +14902,7 @@ static void generate(void)
                 asm_line("", "LTR", "1,1", "below the first occurrence?");
                 asm_line("", "BNP", le, "AT END");
                 if (tb->odo_dep >= 0) {
-                    gen_load(&syms[tb->odo_dep], NULL, "PWK2");
+                    gen_load(symbol_at(tb->odo_dep), NULL, "PWK2");
                     asm_line("", "ZAP", "DWK(8),PWK2(16)", "");
                     asm_line("", "CVB", "2,DWK", "DEPENDING ON count");
                     asm_line("", "CR", "1,2", "past the current last?");
@@ -14910,7 +14927,7 @@ static void generate(void)
                 if (st->vary_sym >= 0) {
                     /* VARYING: stepped in step with the index, whatever it is */
                     Node *one = node(N_LIT); strcpy(one->lit, "1"); one->litscale = 0;
-                    emit_set_from_expr(&syms[st->vary_sym], one, 1);
+                    emit_set_from_expr(symbol_at(st->vary_sym), one, 1);
                 }
                 asm_line("", "B", lp, "");
                 reset_bases();
@@ -14929,7 +14946,7 @@ static void generate(void)
             asm_line("", "LA", "1,1", "");
             snprintf(b, sizeof b, "1,%s", lo);  asm_line("", "ST", b, "low = 1");
             if (tb->odo_dep >= 0) {
-                gen_load(&syms[tb->odo_dep], NULL, "PWK2");
+                gen_load(symbol_at(tb->odo_dep), NULL, "PWK2");
                 asm_line("", "ZAP", "DWK(8),PWK2(16)", "");
                 asm_line("", "CVB", "1,DWK", "DEPENDING ON count");
             } else {
@@ -14987,7 +15004,7 @@ static void generate(void)
             snprintf(b, sizeof b, " CALL '%s'", st->para);
             asm_comment(b);
             for (int k = 0; k < st->ndop; k++) {
-                const Sym *a = &syms[st->dop[k].sym];
+                const Sym *a = symbol_at(st->dop[k].sym);
                 char fa[64];
                 need_sym_base(a);
                 field_ref_m(a, st->dop[k].sub, FR_RX, a->bytes, 6, fa, sizeof fa);
@@ -15006,7 +15023,7 @@ static void generate(void)
                 /* By name: the name goes into an 8-byte field, space padded,
                  * and COBDCAL loads the program if it is not already loaded
                  * and calls it with R1 -> the parameter list. */
-                const Sym *nm = &syms[st->src];
+                const Sym *nm = symbol_at(st->src);
                 char fn[64];
                 use_dcal = 1;
                 asm_line("", "MVC", "DYNNAME,=CL8' '", "");
@@ -15059,7 +15076,7 @@ static void generate(void)
             asm_comment(" CANCEL");
             asm_line("", "MVC", "DYNNAME,=CL8' '", "");
             if (st->src >= 0) {
-                const Sym *nm = &syms[st->src];
+                const Sym *nm = symbol_at(st->src);
                 char fn[64];
                 need_sym_base(nm);
                 field_ref_m(nm, NULL, FR_SS_NOLEN, nm->bytes, 7, fn, sizeof fn);
@@ -15093,7 +15110,7 @@ static void generate(void)
                  * and R0-R12 come back individually and R15 is left alone,
                  * which is what IBM's own epilogue does. */
                 char rf[96], rb[128];
-                field_ref_m(&syms[retcode_sym], NULL, FR_RX, 2, 6, rf, sizeof rf);
+                field_ref_m(symbol_at(retcode_sym), NULL, FR_RX, 2, 6, rf, sizeof rf);
                 snprintf(rb, sizeof rb, "15,%s", rf);
                 asm_line("", "LH", rb, "RETURN-CODE -> the step's condition code");
                 asm_line("", "L", "13,4(13)", "restore caller's save area");
@@ -15120,8 +15137,8 @@ static void generate(void)
                     snprintf(b, sizeof b, "DSPBUF+%d(%d),%s", off, st->dop[k].litlen, sl);
                     asm_line("", "MVC", b, "");
                     off += st->dop[k].litlen;
-                } else if (display_converts(&syms[st->dop[k].sym])) {
-                    const Sym *sy = &syms[st->dop[k].sym];
+                } else if (display_converts(symbol_at(st->dop[k].sym))) {
+                    const Sym *sy = symbol_at(st->dop[k].sym);
                     int n = st->dop[k].part_len;
                     need_sym_base(sy);
                     gen_display_digits(sy, st->dop[k].sub);
@@ -15129,7 +15146,7 @@ static void generate(void)
                     asm_line("", "MVC", b, "");
                     off += n;
                 } else {
-                    const Sym *sy = &syms[st->dop[k].sym];
+                    const Sym *sy = symbol_at(st->dop[k].sym);
                     int n = st->dop[k].part_len;
                     char f[64];
                     need_sym_base(sy);
@@ -15207,7 +15224,7 @@ static void generate(void)
         case ST_TRANSFORM: {
             /* A translate table built here each time from the identity:
              * FROM's characters indexed, TO's stored, then TR. */
-            const Sym *t = &syms[st->dst];
+            const Sym *t = symbol_at(st->dst);
             char lp[16], fr[64];
             snprintf(b, sizeof b, " TRANSFORM %s", t->name);
             asm_comment(b);
@@ -15216,8 +15233,8 @@ static void generate(void)
                 const Dop *d = &st->dop[k];
                 int reg = k ? 7 : 6;
                 if (d->sym >= 0) {
-                    need_sym_base(&syms[d->sym]);
-                    field_ref_m(&syms[d->sym], d->sub, FR_RX, d->litlen, reg, fr, sizeof fr);
+                    need_sym_base(symbol_at(d->sym));
+                    field_ref_m(symbol_at(d->sym), d->sub, FR_RX, d->litlen, reg, fr, sizeof fr);
                     snprintf(b, sizeof b, "%d,%s", reg, fr);
                 } else if (d->lit[0] || !d->part_off) {
                     snprintf(b, sizeof b, "%d,%s", reg, intern_str(d->lit, d->litlen, d->litlen));
@@ -15295,7 +15312,7 @@ static void generate(void)
                     asm_line("", "ST", "1,EXCUR", "");
                     continue;
                 }
-                const Sym *sy = &syms[d->sym];
+                const Sym *sy = symbol_at(d->sym);
                 int raw = d->sub ? sy->elem : sy->bytes;
                 char save[16], chg[16], nxt[16];
                 snprintf(save, sizeof save, "E%04dK%d", i, k);
@@ -15385,7 +15402,7 @@ static void generate(void)
         }
 
         case ST_COMPUTE: {
-            const Sym *d = &syms[st->dst];
+            const Sym *d = symbol_at(st->dst);
             snprintf(b, sizeof b, " COMPUTE %s%s = ...%s", d->name,
                      st->rounded ? " ROUNDED" : "",
                      st->size_err ? " (ON SIZE ERROR)" : "");
@@ -15462,16 +15479,16 @@ static void generate(void)
         case ST_MOVE:
         case ST_ADD:
         case ST_SUB: {
-            const Sym *d = &syms[st->dst];
+            const Sym *d = symbol_at(st->dst);
             const char *verb = st->op == ST_MOVE ? "MOVE" :
                                st->op == ST_ADD  ? "ADD"  : "SUBTRACT";
             const char *figname = fig_name(st->fig);
             if (st->fig)      snprintf(b, sizeof b, " %s %s -> %s", verb, figname, d->name);
             else if (st->imm == 2) snprintf(b, sizeof b, " %s %s -> %s", verb, st->lit, d->name);
             else if (st->imm) snprintf(b, sizeof b, " %s %s -> %s", verb, st->immdigits, d->name);
-            else              snprintf(b, sizeof b, " %s %s -> %s", verb, syms[st->src].name, d->name);
+            else              snprintf(b, sizeof b, " %s %s -> %s", verb, symbol_at(st->src)->name, d->name);
             asm_comment(b);
-            if (st->op != ST_MOVE && (IS_FLOAT(d) || (!st->imm && IS_FLOAT(&syms[st->src])))) {
+            if (st->op != ST_MOVE && (IS_FLOAT(d) || (!st->imm && IS_FLOAT(symbol_at(st->src))))) {
                 /* ADD x TO f, SUBTRACT f FROM y: as COMPUTE, in floating point. */
                 Node dn, sn, opn;
                 memset(&dn, 0, sizeof dn); memset(&sn, 0, sizeof sn); memset(&opn, 0, sizeof opn);
@@ -15681,8 +15698,8 @@ static void generate(void)
                     break;
                 }
                 if (!st->imm && (d->is_alpha || d->is_group ||
-                                 syms[st->src].is_alpha || syms[st->src].is_group)) {
-                    const Sym *sv = &syms[st->src];
+                                 symbol_at(st->src)->is_alpha || symbol_at(st->src)->is_group)) {
+                    const Sym *sv = symbol_at(st->src);
                     int s_alpha = sv->is_alpha || sv->is_group;
                     int d_alpha = d->is_alpha  || d->is_group;
                     if (s_alpha && !d_alpha && d->usage == U_DISPLAY &&
@@ -15745,14 +15762,14 @@ static void generate(void)
                      * numeric MOVE never saw anything emit_move learned. That
                      * is the second time a duplicate of this path has gone
                      * stale; there is now only one. */
-                    emit_move(d, st->dsub, &syms[st->src], st->ssub);
+                    emit_move(d, st->dsub, symbol_at(st->src), st->ssub);
                 }
             } else {
                 /* Compute at the wider of the two scales, then truncate once on
                    store. Rescaling the source down first would lose digits that
                    the addition still needs: at scale 1, 0.05 + 0.05 must give
                    0.1, not 0.0. */
-                int ss = st->imm ? st->immscale : syms[st->src].scale;
+                int ss = st->imm ? st->immscale : symbol_at(st->src)->scale;
                 int ws = d->scale > ss ? d->scale : ss;
                 /* Both packed at the same scale: the instruction the machine
                  * has for exactly this, on the fields themselves. AP into the
@@ -15774,8 +15791,8 @@ static void generate(void)
                      * standard leaves that result undefined. A literal
                      * comes from a halfword constant when it fits one. */
                     const char *op = NULL; long v = 0;
-                    if (!st->imm && syms[st->src].usage == U_COMP && syms[st->src].scale == d->scale) {
-                        const Sym *sv = &syms[st->src];
+                    if (!st->imm && symbol_at(st->src)->usage == U_COMP && symbol_at(st->src)->scale == d->scale) {
+                        const Sym *sv = symbol_at(st->src);
                         need_sym_base(d); need_sym_base(sv);
                         gen_comp_load_r(d, st->dsub, 2);
                         if (comp_rx_aligned(sv)) {
@@ -15810,14 +15827,14 @@ static void generate(void)
                     }
                 }
                 int direct = d->usage == U_COMP3 && !d->edited && !var_len(d) &&
-                    ((!st->imm && syms[st->src].usage == U_COMP3 && syms[st->src].scale == d->scale)
+                    ((!st->imm && symbol_at(st->src)->usage == U_COMP3 && symbol_at(st->src)->scale == d->scale)
                      || (st->imm && packed_lit_operand(st->immdigits, st->immscale, d->scale, fop, sizeof fop)));
                 if (direct) {
                     char fd2[64];
                     if (!st->imm) {
-                        need_sym_base(&syms[st->src]);
-                        field_ref_m(&syms[st->src], st->ssub, FR_SS_LEN,
-                                    st->ssub ? syms[st->src].elem : syms[st->src].bytes, 7, fop, sizeof fop);
+                        need_sym_base(symbol_at(st->src));
+                        field_ref_m(symbol_at(st->src), st->ssub, FR_SS_LEN,
+                                    st->ssub ? symbol_at(st->src)->elem : symbol_at(st->src)->bytes, 7, fop, sizeof fop);
                     }
                     need_sym_base(d);
                     field_ref_m(d, st->dsub, FR_SS_LEN, st->dsub ? d->elem : d->bytes, 6, fd2, sizeof fd2);
@@ -15834,7 +15851,7 @@ static void generate(void)
                 gen_load(d, st->dsub, "PWK1");
                 gen_rescale("PWK1", d->scale, ws);
                 if (st->imm) { gen_load_imm(st->immdigits, "PWK2"); }
-                else { gen_load(&syms[st->src], st->ssub, "PWK2"); }
+                else { gen_load(symbol_at(st->src), st->ssub, "PWK2"); }
                 gen_rescale("PWK2", ss, ws);
                 asm_line("", st->op == ST_ADD ? "AP" : "SP", "PWK1(16),PWK2(16)", "");
                 gen_rescale("PWK1", ws, d->scale);
@@ -15965,7 +15982,7 @@ static void generate(void)
             asm_line("", "DC", "A(RTGT)", "");
             asm_line("", "DC", "A(RBUF)", "");
             snprintf(b, sizeof b, "A(%s)", rp->lbl_ctl); asm_line("", "DC", b, "pending carriage control");
-            snprintf(b, sizeof b, "A(%s)", syms[rp->lc_sym].label); asm_line("", "DC", b, "LINE-COUNTER");
+            snprintf(b, sizeof b, "A(%s)", symbol_at(rp->lc_sym)->label); asm_line("", "DC", b, "LINE-COUNTER");
             snprintf(b, sizeof b, "X'80',AL3(%s)", rp->has_code ? rp->lbl_blank : "RTBLNK");
             asm_line("", "DC", b, "the blank line; last parameter");
             snprintf(lab, sizeof lab, "RGS%03d", i);
@@ -16067,7 +16084,7 @@ static void generate(void)
             snprintf(lb, sizeof lb, "EF%04d", i); asm_line(lb, "DC", "X'00'", "EXHIBIT CHANGED: run before");
             for (int k = 0; k < st->ndop; k++) {
                 if (st->dop[k].sym < 0) continue;
-                const Sym *sy = &syms[st->dop[k].sym];
+                const Sym *sy = symbol_at(st->dop[k].sym);
                 snprintf(lb, sizeof lb, "E%04dK%d", i, k);
                 snprintf(b, sizeof b, "XL%d", st->dop[k].sub ? sy->elem : sy->bytes);
                 asm_line(lb, "DS", b, "its value last time");
@@ -16278,13 +16295,13 @@ static void generate(void)
                  * a record number is always four bytes and VSAM knows it. */
                 if (f->key_sym >= 0 && !f->rrn_via_cell)
                     snprintf(keyarg, sizeof keyarg, "ARG=%s,",
-                             syms[f->key_sym].label);
+                             symbol_at(f->key_sym)->label);
                 else {
                     snprintf(rrncell, sizeof rrncell, "%sK", f->label);
                     snprintf(keyarg, sizeof keyarg, "ARG=%s,", rrncell);
                 }
             } else if ((f->access != 0 || f->has_start) && f->key_sym >= 0) {
-                const Sym *k = &syms[f->key_sym];
+                const Sym *k = symbol_at(f->key_sym);
                 snprintf(keyarg, sizeof keyarg, "ARG=%s,KEYLEN=%d,",
                          k->label, k->bytes);
             }
@@ -16297,7 +16314,7 @@ static void generate(void)
                 snprintf(b, sizeof b, "%sA", rlab);
                 asm_line(b, "DC", "F'0'", "has carried a request");
                 snprintf(first, sizeof first, "%-8s RPL   ACB=%s,AREA=%s,",
-                         rlab, f->label, syms[f->rec_sym].label);
+                         rlab, f->label, symbol_at(f->rec_sym)->label);
                 char second[100];
                 /* KEQ is an OPTCD sub-option, not an RPL keyword of its own:
                  * find the record whose key equals the argument, rather than
@@ -16330,13 +16347,13 @@ static void generate(void)
                  * for a base with an upgrade set (error 212). Updates go
                  * through the base alone, VSAM upgrading the indexes. */
                 for (int k = 0; k < f->nalt; k++) {
-                    const Sym *a = &syms[f->alt_sym[k]];
+                    const Sym *a = symbol_at(f->alt_sym[k]);
                     snprintf(b, sizeof b, "DDNAME=%s,MACRF=(KEY,SEQ,DIR,IN)", f->alt_dd[k]);
                     char lab[10]; snprintf(lab, sizeof lab, "%sP%d", f->label, k + 1);
                     asm_line(lab, "ACB", b, a->name);
                     snprintf(b, sizeof b, "%sQ%dA", f->label, k + 1);
                     asm_line(b, "DC", "F'0'", "has carried a request");
-                    snprintf(first, sizeof first, "%sQ%d   RPL   ACB=%s,AREA=%s,", f->label, k + 1, lab, syms[f->rec_sym].label);
+                    snprintf(first, sizeof first, "%sQ%d   RPL   ACB=%s,AREA=%s,", f->label, k + 1, lab, symbol_at(f->rec_sym)->label);
                     char second[100];
                     snprintf(second, sizeof second,
                              "AREALEN=%d,RECLEN=%d,ARG=%s,KEYLEN=%d,OPTCD=(KEY,%s,%sNUP,MVE)",
@@ -16363,8 +16380,8 @@ static void generate(void)
              * record as a delete flag, which is why the corpus records all
              * begin with one and why the key starts at RKP=1. */
             if (f->key_sym < 0) die("an ISAM file opened OUTPUT needs a RECORD KEY");
-            int keylen = syms[f->key_sym].bytes;
-            int rkp    = syms[f->key_sym].offset - syms[f->rec_sym].offset;
+            int keylen = symbol_at(f->key_sym)->bytes;
+            int rkp    = symbol_at(f->key_sym)->offset - symbol_at(f->rec_sym)->offset;
             if (rkp < 1)
                 die("RECORD KEY must follow the delete flag; put a PIC X first");
             int blksize = f->blk_chars > 0 ? f->blk_chars
@@ -16482,15 +16499,15 @@ static void generate(void)
         snprintf(lab, sizeof lab, "%sP", pb);
         snprintf(b, sizeof b, "A(%s)", files[i].label);
         asm_line(lab, "DC", b, "COBADV parameter list");
-        snprintf(b, sizeof b, "A(%s)", syms[files[i].varrec ? files[i].rdw_sym : files[i].rec_sym].label);
+        snprintf(b, sizeof b, "A(%s)", symbol_at(files[i].varrec ? files[i].rdw_sym : files[i].rec_sym)->label);
         asm_line("", "DC", b, files[i].varrec ? "what PUT writes: the RDW" : "what PUT writes");
-        snprintf(b, sizeof b, "A(%s)", syms[files[i].rec_sym].label);
+        snprintf(b, sizeof b, "A(%s)", symbol_at(files[i].rec_sym)->label);
         asm_line("", "DC", b, "the record: its first byte is the code");
         snprintf(b, sizeof b, "A(%sO)", pb);         asm_line("", "DC", b, "");
         snprintf(b, sizeof b, "A(%sQ)", pb);         asm_line("", "DC", b, "");
         if (files[i].linage) {
             snprintf(b, sizeof b, "A(%sG)", pb);     asm_line("", "DC", b, "LINAGE cells");
-            snprintf(b, sizeof b, "X'80',AL3(%s)", syms[files[i].lc_sym].label);
+            snprintf(b, sizeof b, "X'80',AL3(%s)", symbol_at(files[i].lc_sym)->label);
             asm_line("", "DC", b, "LINAGE-COUNTER");
         } else {
             asm_line("", "DC", "A(0)", "no LINAGE");
@@ -16616,7 +16633,7 @@ static void generate(void)
         for (int i = 0; i < nlinkarea; i++) {
             char lab[16];
             snprintf(lab, sizeof lab, "PBL%04d", i);
-            asm_line(lab, "DC", "A(0)", syms[link_root[i]].name);
+            asm_line(lab, "DC", "A(0)", symbol_at(link_root[i])->name);
         }
     }
     /* Must sit in the program CSECT: it is addressed off the code base. */
@@ -16800,7 +16817,7 @@ static void generate(void)
          * elements two onward. */
         int at = 0;
         for (int i = 0; i < nsym; i++) {
-            Sym *sy = &syms[i];
+            Sym *sy = symbol_at(i);
             char cmt[96];
             if (sy->is_88 || sy->is_switch) continue;
             if (sy->linkage) continue;      /* described by a DSECT, not stored */
@@ -17040,11 +17057,11 @@ static void generate(void)
     for (int a = 0; a < nlinkarea; a++) {
         char lab[16], cmt[96];
         snprintf(lab, sizeof lab, "LS%04d", a);
-        snprintf(cmt, sizeof cmt, "%s (caller's storage)", syms[link_root[a]].name);
+        snprintf(cmt, sizeof cmt, "%s (caller's storage)", symbol_at(link_root[a])->name);
         asm_line(lab, "DSECT", "", cmt);
         int at = 0;
         for (int i = 0; i < nsym; i++) {
-            Sym *sy = &syms[i];
+            Sym *sy = symbol_at(i);
             if (!sy->linkage || sy->link_area != a || sy->is_88 || sy->is_switch) continue;
             if (sy->alias) {
                 /* REDEFINES or 66: another name for storage already placed;

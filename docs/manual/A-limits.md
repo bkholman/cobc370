@@ -61,7 +61,7 @@ the next line.
 
 | What | Limit |
 |---|---|
-| Data description entries, 88s and indexes included | 1024 |
+| Data description entries, 88s, indexes and compiler-generated entries combined | 16384 total, subject to compiler storage |
 | Levels of groups within a record | 32 |
 | Files | 16 |
 | Items in the LINKAGE SECTION; names in `PROCEDURE DIVISION USING` | 64 |

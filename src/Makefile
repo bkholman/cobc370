@@ -95,6 +95,17 @@ test: cobc370
 	 for c in cpyws cpyrec cpyproc; do \
 	   echo "$$d" | grep -qi "/$$c\.cpy" || { echo "  -MMD: $$c missing from:"; echo "$$d"; exit 1; }; \
 	 done; echo "  -MMD: copytest.asm depends on its three copybooks"
+	@echo "--- declarations and generated symbols cross allocation blocks ---"
+	@d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	 for count in 124 125 1022 1023 10240 16378; do \
+	   awk -v count=$$count -f $(T)/manysyms.awk > "$$d/large.cbl" && \
+	   ./cobc370 "$$d/large.cbl" -o "$$d/large.asm" && \
+	   grep -q "ITEM-$$(printf '%05d' $$count)" "$$d/large.asm" && \
+	   grep -q 'RETURN-CODE PIC' "$$d/large.asm" || exit 1; \
+	 done; \
+	 awk -v count=16379 -f $(T)/manysyms.awk > "$$d/large.cbl"; \
+	 ./cobc370 "$$d/large.cbl" -o "$$d/large.asm" 2> "$$d/large.log"; \
+	 rc=$$?; test $$rc -eq 16 && grep -q 'too many data items' "$$d/large.log"
 	@if command -v python3 >/dev/null 2>&1; then python3 -I ../bin/cobc-manual check; \
 	 else echo "  manual: no python3 here, so its examples are not checked"; fi
 
