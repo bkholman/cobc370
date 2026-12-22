@@ -1223,6 +1223,7 @@ typedef struct {
     int  tod_refresh;       /* the COBOL statement this begins names TIME-OF-DAY */
     int  new_sentence;      /* the first statement of a sentence: a block may start here */
     int  segno;             /* ALTER: the segment-number of the section it is in */
+    int  statement_index;   /* index of this stable IR entry */
 } Stmt;
 
 /* Files. One DCB each, emitted into the program CSECT. QSAM move mode: the
@@ -1458,8 +1459,14 @@ static int para_index(const char *n)
     return -1;
 }
 
-#define MAXSTMT 4096
-static Stmt stmts[MAXSTMT];
+#define MAXSTMT 32768
+#define STMTS_PER_BLOCK 128
+static Stmt *stmt_blocks[MAXSTMT / STMTS_PER_BLOCK];
+
+static Stmt *statement_at(int index)
+{
+    return &stmt_blocks[index / STMTS_PER_BLOCK][index % STMTS_PER_BLOCK];
+}
 
 #define MAXDOP 8192
 static Dop dops[MAXDOP];
@@ -4682,8 +4689,16 @@ static const char *fig_run(int fig)
 static Stmt *new_stmt(int op)
 {
     if (nstmt >= MAXSTMT) limit("too many statements");
-    Stmt *st = &stmts[nstmt++];
+    /* Parsing nested statements can retain earlier pointers. Allocate
+     * fixed blocks on demand without moving the statements already parsed. */
+    int block = nstmt / STMTS_PER_BLOCK;
+    if (!stmt_blocks[block]) {
+        stmt_blocks[block] = calloc(STMTS_PER_BLOCK, sizeof *stmt_blocks[block]);
+        if (!stmt_blocks[block]) limit("not enough storage for statements");
+    }
+    Stmt *st = statement_at(nstmt);
     memset(st, 0, sizeof *st);
+    st->statement_index = nstmt++;
     st->op = op; st->dst = st->src = -1; st->vary_sym = -1; st->rec = -1; st->adv = -2;
     st->para = st->thru = st->immdigits = "";
     st->line = tok.line;
@@ -4965,7 +4980,7 @@ static void arith_series(Stmt *st, Node *(*mk)(Node *, Node *), Node *x)
     }
 }
 
-/* ON SIZE ERROR for the statements from stmts[first] to the last one made.
+/* ON SIZE ERROR for the statements from first to the last one made.
  * Each receiver whose result will not fit is left unchanged and sets a flag;
  * the last statement of the series tests the flag and either skips the
  * imperative statements or falls into them. II-51, general rule 6. */
@@ -4975,9 +4990,9 @@ static void parse_size_error(int first)
     if (!is("SIZE")) { eat_period(); return; }
     next(); expect("ERROR");
     int cont = ++nlabel;
-    for (int i = first; i < nstmt; i++) { stmts[i].size_err = 1; stmts[i].lab2 = cont; }
-    stmts[first].size_first = 1;
-    stmts[nstmt - 1].size_last = 1;
+    for (int i = first; i < nstmt; i++) { statement_at(i)->size_err = 1; statement_at(i)->lab2 = cont; }
+    statement_at(first)->size_first = 1;
+    statement_at(nstmt - 1)->size_last = 1;
     parse_stmt_list(1);
     new_stmt(ST_LABEL)->dst = cont;
 }
@@ -5275,7 +5290,7 @@ static void parse_sort_keys(int sd, int sti, const char *verb)
                 && (ks->sgn_lead || ks->sgn_sep)) {
                 snprintf(m, sizeof m, "a %s key with SIGN LEADING or SEPARATE is not implemented yet", verb); die(m);
             }
-            Stmt *s2 = &stmts[sti];
+            Stmt *s2 = statement_at(sti);
             dop_add(s2);
             s2->dop[s2->ndop].sym = k;
             s2->dop[s2->ndop].litlen = desc;
@@ -5283,7 +5298,7 @@ static void parse_sort_keys(int sd, int sti, const char *verb)
             s2->ndop++;
         }
     }
-    if (!stmts[sti].ndop) { snprintf(m, sizeof m, "%s needs at least one KEY", verb); die(m); }
+    if (!statement_at(sti)->ndop) { snprintf(m, sizeof m, "%s needs at least one KEY", verb); die(m); }
 }
 
 static void parse_sort(void)
@@ -5296,12 +5311,12 @@ static void parse_sort(void)
     { int cur = wslen; make_sortregs(&cur); }
     Stmt *st = new_stmt(ST_SORT);
     st->dst = sd;
-    int sti = (int)(st - stmts);
+    int sti = st->statement_index;
     parse_sort_keys(sd, sti, "SORT");
     if (is("WITH") || is("DUPLICATES")) die("WITH DUPLICATES IN ORDER is COBOL-85, not COBOL-74");
     if (is("COLLATING")) die("SORT ... COLLATING SEQUENCE is not implemented yet");
     int lin = ++nlabel, lout = ++nlabel, lend = ++nlabel;
-    stmts[sti].lab1 = lin; stmts[sti].lab2 = lout; stmts[sti].lab3 = lend;
+    statement_at(sti)->lab1 = lin; statement_at(sti)->lab2 = lout; statement_at(sti)->lab3 = lend;
     new_stmt(ST_LABEL)->dst = lin;
     if (is("INPUT")) { next(); expect("PROCEDURE"); sort_perform(); }
     else if (is("USING")) {
@@ -5355,7 +5370,7 @@ static void parse_merge(void)
     mg->sd = sd;
     Stmt *st = new_stmt(ST_MERGE);
     st->dst = nmerge; st->imm = 0; st->src = sd;
-    int sti = (int)(st - stmts);
+    int sti = st->statement_index;
     mg->sti = sti;
     parse_sort_keys(sd, sti, "MERGE");
     if (is("WITH") || is("DUPLICATES")) die("WITH DUPLICATES IN ORDER is COBOL-85, not COBOL-74");
@@ -5364,8 +5379,8 @@ static void parse_merge(void)
     if (!is("USING")) die("MERGE wants USING");
     next();
     const Sym *rec = &syms[files[sd].rec_sym];
-    for (int k = 0; k < stmts[sti].ndop; k++) {
-        const Sym *ks = &syms[stmts[sti].dop[k].sym];
+    for (int k = 0; k < statement_at(sti)->ndop; k++) {
+        const Sym *ks = &syms[statement_at(sti)->dop[k].sym];
         if (ks->usage == U_DISPLAY && !ks->is_alpha && !ks->is_group && !ks->edited && ks->bytes > 16)
             die("a MERGE key of more than 16 DISPLAY digits is not implemented");
     }
@@ -5376,8 +5391,8 @@ static void parse_merge(void)
         if (files[f].rec_sym < 0) die("MERGE ... USING: the file has no record description");
         if (mg->n >= MAXMRGIN) die("MERGE ... USING takes at most 16 files");
         for (int j = 0; j < mg->n; j++) if (mg->f[j] == f) die("MERGE ... USING names a file twice");
-        for (int k = 0; k < stmts[sti].ndop; k++) {
-            const Sym *ks = &syms[stmts[sti].dop[k].sym];
+        for (int k = 0; k < statement_at(sti)->ndop; k++) {
+            const Sym *ks = &syms[statement_at(sti)->dop[k].sym];
             if (ks->offset - rec->offset + ks->bytes > files[f].reclen)
                 die("a MERGE key lies past the end of a USING file's record");
         }
@@ -5399,7 +5414,7 @@ static void parse_merge(void)
         next(); expect("PROCEDURE");
         int p0 = nstmt;
         sort_perform();
-        mg->osect = stmts[p0].para; mg->othru = stmts[p0].thru;
+        mg->osect = statement_at(p0)->para; mg->othru = statement_at(p0)->thru;
     } else if (is("GIVING")) {
         next();
         int f = file_index(tok.text);
@@ -5435,7 +5450,7 @@ static void parse_one_statement(void)
     int start = nstmt, saved = tod_hit;
     tod_hit = 0;
     parse_one_statement_body();
-    if (tod_hit && start < nstmt) stmts[start].tod_refresh = 1;
+    if (tod_hit && start < nstmt) statement_at(start)->tod_refresh = 1;
     tod_hit = saved;
 }
 
@@ -5626,12 +5641,12 @@ static void parse_on(void)
 {
     next();
     Stmt *t = new_stmt(ST_ONTEST);
-    int ti = (int)(t - stmts);
+    int ti = t->statement_index;
     int i1 = on_integer(), ev = 0, un = 0;
     if (is("AND")) { next(); expect("EVERY"); ev = on_integer(); }
     if (is("UNTIL")) { next(); un = on_integer(); if (!ev) ev = 1; }
     int lelse = ++nlabel;
-    stmts[ti].lab1 = i1; stmts[ti].lab2 = ev; stmts[ti].lab3 = un; stmts[ti].dst = lelse;
+    statement_at(ti)->lab1 = i1; statement_at(ti)->lab2 = ev; statement_at(ti)->lab3 = un; statement_at(ti)->dst = lelse;
     parse_stmt_list(1);
     if (is("ELSE") || is("OTHERWISE")) {
         next();
@@ -5725,7 +5740,7 @@ static void parse_one_statement_body(void)
             int console = !strcmp(dev, "CONSOLE");
             if (!console && strcmp(dev, "SYSOUT") && strcmp(dev, "SYSLST"))
                 die("DISPLAY UPON: the mnemonic must stand for SYSOUT, SYSLST or CONSOLE");
-            for (int k = first; k < nstmt; k++) stmts[k].upon_console = console;
+            for (int k = first; k < nstmt; k++) statement_at(k)->upon_console = console;
             next();
         }
         eat_period();
@@ -5733,7 +5748,7 @@ static void parse_one_statement_body(void)
     }
 
     if (is("NOTE")) {
-        note_skip(nstmt > 0 && stmts[nstmt - 1].op == ST_PARA);
+        note_skip(nstmt > 0 && statement_at(nstmt - 1)->op == ST_PARA);
         return;
     }
     if (is("EXHIBIT")) { parse_exhibit(); return; }
@@ -5891,7 +5906,7 @@ static void parse_one_statement_body(void)
             Node *e = operand_node(save, squal2, snq2, ssub2);
             while (!tok.eof && !is("GIVING") && !is("TO") && !is("FROM") && !is("."))
                 e = binop(N_ADD, e, parse_arith_expr());
-            int first = (int)(st - stmts);
+            int first = st->statement_index;
             if (is("GIVING")) {
                 next();
                 giving_target(st);
@@ -5929,7 +5944,7 @@ static void parse_one_statement_body(void)
             Node *rhs = operand_node(save, squal2, snq2, ssub2);
             st->dsub = NULL;
             giving_target(st);
-            int first = (int)(st - stmts);
+            int first = st->statement_index;
             arith_series(st, NULL, sub ? binop(N_SUB, lhs, rhs) : binop(N_ADD, lhs, rhs));
             parse_size_error(first);
             return;
@@ -5939,7 +5954,7 @@ static void parse_one_statement_body(void)
             /* A series of receivers, ROUNDED, or ON SIZE ERROR: all of these
              * go through COMPUTE, which is where that machinery lives. The
              * plain single ADD keeps its shorter path below. */
-            int first = (int)(st - stmts);
+            int first = st->statement_index;
             arith_series(st, sub ? mk_sub : mk_add, operand_node(save, squal2, snq2, ssub2));
             parse_size_error(first);
             return;
@@ -6159,7 +6174,7 @@ static void parse_one_statement_body(void)
         } else expect("BY");
         Node *b = parse_arith_expr();
         Stmt *st = new_stmt(ST_COMPUTE);
-        int first = (int)(st - stmts);
+        int first = st->statement_index;
         /* DIVIDE a INTO b  is  b / a;  DIVIDE a BY b  is  a / b. */
         Node *quot = div ? (into ? binop(N_DIV, b, a) : binop(N_DIV, a, b))
                          : binop(N_MUL, a, b);
@@ -6204,7 +6219,7 @@ static void parse_one_statement_body(void)
     if (is("COMPUTE")) {
         next();
         Stmt *st = new_stmt(ST_COMPUTE);
-        int first = (int)(st - stmts);
+        int first = st->statement_index;
         giving_target(st);
         while (!is("=") && !is("EQUAL")) {
             if (tok.eof || is(".")) die("COMPUTE has no =");
@@ -6212,7 +6227,7 @@ static void parse_one_statement_body(void)
         }
         if (is("EQUAL")) { next(); if (is("TO")) next(); } else expect("=");
         Node *e = parse_arith_expr();
-        for (int i = first; i < nstmt; i++) stmts[i].expr = e;
+        for (int i = first; i < nstmt; i++) statement_at(i)->expr = e;
         parse_size_error(first);
         return;
     }
@@ -7312,7 +7327,7 @@ static void parse_sentence(void)
         recovering = 1;
         at_period = 0;
         parse_stmt_list(0);
-        if (s0 < nstmt) stmts[s0].new_sentence = 1;
+        if (s0 < nstmt) statement_at(s0)->new_sentence = 1;
     } else {
         nstmt = s0;                 /* the sentence that failed is dropped */
         if (!at_period) skip_to_period();   /* unless the error came after its period */
@@ -7417,51 +7432,51 @@ static void parse_procedure(void)
     if (sentences && !at_period && !nerrors)
         warn("the last sentence has no period; one is assumed");
     for (int i = 0; i < nstmt; i++)
-        if (stmts[i].op == ST_STOP || (is_subprogram && stmts[i].op == ST_EXITPGM))
+        if (statement_at(i)->op == ST_STOP || (is_subprogram && statement_at(i)->op == ST_EXITPGM))
             stopped = 1;
     (void)stopped;   /* no STOP RUN is fine: falling off the end is one (#39) */
     for (int i = 0; i < nstmt; i++) {
-        if (stmts[i].op == ST_ALTER) {
-            int a = para_index(stmts[i].para), b = para_index(stmts[i].thru);
-            if (a < 0) { char m[96]; snprintf(m, sizeof m, "ALTER names an unknown paragraph '%s'", stmts[i].para); die(m); }
-            if (b < 0) { char m[96]; snprintf(m, sizeof m, "ALTER ... TO names an unknown procedure '%s'", stmts[i].thru); die(m); }
-            if (paras[a].segno >= 50 && paras[a].segno != stmts[i].segno) {
+        if (statement_at(i)->op == ST_ALTER) {
+            int a = para_index(statement_at(i)->para), b = para_index(statement_at(i)->thru);
+            if (a < 0) { char m[96]; snprintf(m, sizeof m, "ALTER names an unknown paragraph '%s'", statement_at(i)->para); die(m); }
+            if (b < 0) { char m[96]; snprintf(m, sizeof m, "ALTER ... TO names an unknown procedure '%s'", statement_at(i)->thru); die(m); }
+            if (paras[a].segno >= 50 && paras[a].segno != statement_at(i)->segno) {
                 /* II-58, general rule 2; IKFCBL00 refuses it too (IKF4098I-E). */
                 char m[200];
                 snprintf(m, sizeof m, "ALTER of '%s', a GO TO in independent segment %d, from "
                          "segment %d: an independent segment's GO TO may be altered only "
-                         "from its own segment", paras[a].name, paras[a].segno, stmts[i].segno);
-                die_at(stmts[i].line, m);
+                         "from its own segment", paras[a].name, paras[a].segno, statement_at(i)->segno);
+                die_at(statement_at(i)->line, m);
             }
             paras[a].altered = 1;
-            stmts[i].dst = a; stmts[i].src = b;
+            statement_at(i)->dst = a; statement_at(i)->src = b;
             continue;
         }
-        if (stmts[i].op == ST_GOTO) {
-            if (!stmts[i].para[0]) { stmts[i].dst = -1; continue; }   /* bare: an ALTER supplies it */
-            int a = para_index(stmts[i].para);
-            if (a < 0) { char m[96]; snprintf(m, sizeof m, "GO TO names an unknown paragraph '%s'", stmts[i].para); die(m); }
-            stmts[i].dst = a;
+        if (statement_at(i)->op == ST_GOTO) {
+            if (!statement_at(i)->para[0]) { statement_at(i)->dst = -1; continue; }   /* bare: an ALTER supplies it */
+            int a = para_index(statement_at(i)->para);
+            if (a < 0) { char m[96]; snprintf(m, sizeof m, "GO TO names an unknown paragraph '%s'", statement_at(i)->para); die(m); }
+            statement_at(i)->dst = a;
             continue;
         }
-        if (stmts[i].op == ST_GODEP) {
-            for (int k = 0; k < stmts[i].ndop; k++) {
-                int a = para_index(stmts[i].dop[k].lit);
-                if (a < 0) { char m[96]; snprintf(m, sizeof m, "GO TO ... DEPENDING names an unknown paragraph '%s'", stmts[i].dop[k].lit); die(m); }
-                stmts[i].dop[k].sym = a;
+        if (statement_at(i)->op == ST_GODEP) {
+            for (int k = 0; k < statement_at(i)->ndop; k++) {
+                int a = para_index(statement_at(i)->dop[k].lit);
+                if (a < 0) { char m[96]; snprintf(m, sizeof m, "GO TO ... DEPENDING names an unknown paragraph '%s'", statement_at(i)->dop[k].lit); die(m); }
+                statement_at(i)->dop[k].sym = a;
             }
             continue;
         }
-        if (stmts[i].op != ST_PERFORM) continue;
-        int a = para_index(stmts[i].para), b = para_index(stmts[i].thru);
-        if (a < 0) { char m[96]; snprintf(m, sizeof m, "PERFORM names an unknown paragraph '%s'", stmts[i].para); die(m); }
-        if (b < 0) { char m[96]; snprintf(m, sizeof m, "PERFORM THRU names an unknown paragraph '%s'", stmts[i].thru); die(m); }
+        if (statement_at(i)->op != ST_PERFORM) continue;
+        int a = para_index(statement_at(i)->para), b = para_index(statement_at(i)->thru);
+        if (a < 0) { char m[96]; snprintf(m, sizeof m, "PERFORM names an unknown paragraph '%s'", statement_at(i)->para); die(m); }
+        if (b < 0) { char m[96]; snprintf(m, sizeof m, "PERFORM THRU names an unknown paragraph '%s'", statement_at(i)->thru); die(m); }
         if (b < a) die("PERFORM THRU runs backwards");
         /* Naming a section means all of it. Without THRU the range end is the
          * same name, so this one line covers PERFORM SECT and
          * PERFORM PARA THRU SECT alike. */
         if (paras[b].is_section) b = section_end(b);
-        stmts[i].dst = a; stmts[i].src = b;
+        statement_at(i)->dst = a; statement_at(i)->src = b;
         paras[b].is_range_end = 1;
     }
     /* A merge takes no records from the program: RELEASE in its output
@@ -7473,8 +7488,8 @@ static void parse_procedure(void)
         if (paras[b].is_section) b = section_end(b);
         int cur = -1;
         for (int i = 0; i < nstmt; i++) {
-            if (stmts[i].op == ST_PARA) cur = stmts[i].dst;
-            else if (stmts[i].op == ST_RELEASE && cur >= a && cur <= b)
+            if (statement_at(i)->op == ST_PARA) cur = statement_at(i)->dst;
+            else if (statement_at(i)->op == ST_RELEASE && cur >= a && cur <= b)
                 die("RELEASE in a MERGE's output procedure: a merge takes no records from the program");
         }
     }
@@ -7485,13 +7500,13 @@ static void parse_procedure(void)
         if (!paras[a].altered) continue;
         int found = -1;
         for (int i = 0; i < nstmt; i++) {
-            if (stmts[i].op != ST_PARA || stmts[i].dst != a) continue;
+            if (statement_at(i)->op != ST_PARA || statement_at(i)->dst != a) continue;
             for (int j = i + 1; j < nstmt; j++) {
-                if (stmts[j].op == ST_LABEL) continue;   /* not a sentence */
-                if (stmts[j].op == ST_GOTO) {
+                if (statement_at(j)->op == ST_LABEL) continue;   /* not a sentence */
+                if (statement_at(j)->op == ST_GOTO) {
                     /* A bare GO TO has no target of its own: the cell starts
                      * out zero and the first ALTER fills it. */
-                    found = stmts[j].para[0] ? stmts[j].dst : -2;
+                    found = statement_at(j)->para[0] ? statement_at(j)->dst : -2;
                 } else found = -1;
                 break;
             }
@@ -7515,8 +7530,8 @@ static void parse_procedure(void)
     {
         int cur = -1;
         for (int i = 0; i < nstmt; i++) {
-            if (stmts[i].op == ST_PARA) cur = stmts[i].dst;
-            if (stmts[i].op == ST_GOTO && !stmts[i].para[0] && (cur < 0 || !paras[cur].altered))
+            if (statement_at(i)->op == ST_PARA) cur = statement_at(i)->dst;
+            if (statement_at(i)->op == ST_GOTO && !statement_at(i)->para[0] && (cur < 0 || !paras[cur].altered))
                 die("GO TO without a procedure-name is allowed only in a paragraph that an ALTER names -- II-65");
         }
     }
@@ -12590,7 +12605,7 @@ static void resolve_file_use(void)
         if (f->vsam) {
             if (f->nalt && f->opened_io)
                 for (int k = 0; k < nstmt; k++)
-                    if ((stmts[k].op == ST_READ || stmts[k].op == ST_START) && stmts[k].dst == i && stmts[k].altkey)
+                    if ((statement_at(k)->op == ST_READ || statement_at(k)->op == ST_START) && statement_at(k)->dst == i && statement_at(k)->altkey)
                         die("a file opened I-O cannot be read by an ALTERNATE RECORD KEY in this program: this "
                             "VSAM keeps a base and its paths from being open together while the base is open "
                             "for output. Update by the RECORD KEY here -- VSAM maintains the alternate indexes "
@@ -12717,8 +12732,8 @@ static void generate(void)
     int has_display = 0;
     resolve_file_use();
     for (int i = 0; i < nstmt; i++)
-        if (stmts[i].op == ST_DISPLAY_LIT || stmts[i].op == ST_DISPLAY_ID || stmts[i].tod_refresh
-            || stmts[i].op == ST_EXHIBIT || stmts[i].op == ST_TRACE)
+        if (statement_at(i)->op == ST_DISPLAY_LIT || statement_at(i)->op == ST_DISPLAY_ID || statement_at(i)->tod_refresh
+            || statement_at(i)->op == ST_EXHIBIT || statement_at(i)->op == ST_TRACE)
             has_display = 1;            /* TIME-OF-DAY needs the runtime's COBADT */
 
     asm_comment("---------------------------------------------------------------");
@@ -12851,7 +12866,7 @@ static void generate(void)
         branch_para(decl_end_para, "");
     }
     for (int i = 0; i < nstmt; i++) {
-        Stmt *st = &stmts[i];
+        Stmt *st = statement_at(i);
         if (st->line > 0) gen_line = st->line;
         /* A block that has grown long ends at the next sentence: nothing
          * branches within a paragraph across a period, so the new block is
@@ -12865,8 +12880,8 @@ static void generate(void)
              * meet the 4K limit after a few ordinary sentences. */
             int big = 0;
             for (int k = i; k < nstmt && !big; k++) {
-                if (k > i && (stmts[k].new_sentence || stmts[k].op == ST_PARA)) break;
-                if (stmts[k].op == ST_SORT || stmts[k].op == ST_MERGE) big = 1;
+                if (k > i && (statement_at(k)->new_sentence || statement_at(k)->op == ST_PARA)) break;
+                if (statement_at(k)->op == ST_SORT || statement_at(k)->op == ST_MERGE) big = 1;
             }
             if (big) start_block("a new code block: a SORT or MERGE");
         }
@@ -13583,7 +13598,7 @@ static void generate(void)
         }
         case ST_STRING: {
             const Sym *d = &syms[st->dst];
-            int si = (int)(st - stmts);
+            int si = st->statement_index;
             char blk[12], cell[12], slot[24];
             snprintf(blk, sizeof blk, "SB%04d", si);
             snprintf(cell, sizeof cell, "SP%04d", si);
@@ -13644,7 +13659,7 @@ static void generate(void)
         }
         case ST_UNSTRING: {
             const Sym *sv = &syms[st->src];
-            int si = (int)(st - stmts);
+            int si = st->statement_index;
             char blk[12], pcell[12], tcell[12], slot[24];
             snprintf(blk, sizeof blk, "UB%04d", si);
             snprintf(pcell, sizeof pcell, "SP%04d", si);
@@ -14100,7 +14115,7 @@ static void generate(void)
                  * numerics packed first, COMP-3 as packed, COMP as signed
                  * binary. Equal on every key: the best stays. */
                 asm_line(lcmp, "DS", "0H", "candidate before the best?");
-                const Stmt *ks0 = &stmts[mg->sti];
+                const Stmt *ks0 = statement_at(mg->sti);
                 for (int k = 0; k < ks0->ndop; k++) {
                     const Sym *ks = &syms[ks0->dop[k].sym];
                     int desc = ks0->dop[k].litlen;
@@ -15913,13 +15928,13 @@ static void generate(void)
             /* One DECB per BISAM READ statement. Layout is exactly what the
              * READ macro generates, confirmed against its expansion. */
             for (int k = 0; k < nstmt; k++) {
-                if (stmts[k].op != ST_READ) continue;
-                File *rf = &files[stmts[k].dst];
+                if (statement_at(k)->op != ST_READ) continue;
+                File *rf = &files[statement_at(k)->dst];
                 if (rf->isam != 2) continue;
-                char lab[16]; snprintf(lab, sizeof lab, "DB%03d", stmts[k].dst);
+                char lab[16]; snprintf(lab, sizeof lab, "DB%03d", statement_at(k)->dst);
                 static int done[MAXFILE];
-                if (done[stmts[k].dst]) continue;
-                done[stmts[k].dst] = 1;
+                if (done[statement_at(k)->dst]) continue;
+                done[statement_at(k)->dst] = 1;
                 asm_line(lab, "DS", "0F", "BISAM DECB");
                 asm_line("", "DC", "A(0)", "+0  ECB");
                 asm_line("", "DC", "X'0280'", "+4  type");
@@ -15935,7 +15950,7 @@ static void generate(void)
         }
     }
     for (int i = 0; i < nstmt; i++)
-        if (stmts[i].op == ST_SEARCH) {
+        if (statement_at(i)->op == ST_SEARCH) {
             char lab[16];
             snprintf(lab, sizeof lab, "SL%03d", i);
             asm_line(lab, "DC", "F'0'", "SEARCH ALL low bound");
@@ -15943,7 +15958,7 @@ static void generate(void)
             asm_line(lab, "DC", "F'0'", "high bound");
         }
     for (int i = 0; i < nstmt; i++)
-        if (stmts[i].op == ST_PERFORM && stmts[i].times_expr) {
+        if (statement_at(i)->op == ST_PERFORM && statement_at(i)->times_expr) {
             char lab[16]; snprintf(lab, sizeof lab, "PT%03d", i);
             asm_line("", "DS", "0F", "");
             asm_line(lab, "DC", "F'0'", "PERFORM n TIMES counter: 40000 TIMES is legal (#35)");
@@ -16035,7 +16050,7 @@ static void generate(void)
         if (!is_subprogram) asm_line("VUPSI", "DC", "V(COBUPSI)", "");
     }
     for (int i = 0; i < nstmt; i++)
-        if (stmts[i].op == ST_ACCEPT) {
+        if (statement_at(i)->op == ST_ACCEPT) {
             asm_line("VACC", "DC", "V(COBACC)", "");
             asm_line("ACCPARM", "DS", "2F", "ACCEPT parameter list");
             asm_line("ACCLEN", "DS", "H", "");
@@ -16043,7 +16058,7 @@ static void generate(void)
         }
     ndlit = 0;
     for (int i = 0; i < nstmt; i++) {
-        Stmt *st = &stmts[i];
+        Stmt *st = statement_at(i);
         if (st->op == ST_DISPLAY_LIT) {
             char plab[24], llab[24];
             snprintf(plab, sizeof plab, "PARM%04d", ++ndlit);
@@ -16061,7 +16076,7 @@ static void generate(void)
     }
     if (use_trace) asm_line("TRCFLG", "DC", "X'00'", "READY TRACE in effect");
     for (int i = 0; i < nstmt; i++) {
-        Stmt *st = &stmts[i];
+        Stmt *st = statement_at(i);
         char lb[16];
         if (st->op == ST_EXHIBIT && (st->src & 2)) {
             snprintf(lb, sizeof lb, "EF%04d", i); asm_line(lb, "DC", "X'00'", "EXHIBIT CHANGED: run before");
@@ -16599,15 +16614,15 @@ static void generate(void)
     {
         int any = 0;
         for (int i = 0; i < nstmt; i++) {
-            if (stmts[i].op != ST_CALL) continue;
+            if (statement_at(i)->op != ST_CALL) continue;
             char lab[16];
             if (!any) { asm_comment(" CALL parameter lists and entry points"); any = 1; }
             snprintf(lab, sizeof lab, "PL%03d", i);
-            snprintf(b, sizeof b, "%dF", stmts[i].ndop ? stmts[i].ndop : 1);
+            snprintf(b, sizeof b, "%dF", statement_at(i)->ndop ? statement_at(i)->ndop : 1);
             asm_line(lab, "DS", b, "");
-            if (stmts[i].src >= 0) continue;         /* by name: no V-constant */
+            if (statement_at(i)->src >= 0) continue;         /* by name: no V-constant */
             snprintf(lab, sizeof lab, "VC%03d", i);
-            snprintf(b, sizeof b, "V(%s)", stmts[i].para);
+            snprintf(b, sizeof b, "V(%s)", statement_at(i)->para);
             asm_line(lab, "DC", b, "");
         }
     }
@@ -17084,7 +17099,7 @@ static void generate(void)
                   || use_wto || use_wtor || use_dcal || use_mvl || use_adt
                   || (uses_switches && !is_subprogram);
     for (int i = 0; i < nfile; i++) if (files[i].print) need_rt = 1;
-    for (int i = 0; i < nstmt; i++) if (stmts[i].op == ST_ACCEPT) need_rt = 1;
+    for (int i = 0; i < nstmt; i++) if (statement_at(i)->op == ST_ACCEPT) need_rt = 1;
     if (need_rt) emit_runtime();
     asm_line("", "END", "", "");
 }
