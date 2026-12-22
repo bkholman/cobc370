@@ -59,6 +59,16 @@ test: cobc370
 	@echo "--- a 40-character MOVE literal is stored whole ---"
 	@grep -q "CL40'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'" $(T)/movelit.asm \
 	    || (echo "MOVELIT constant truncated"; exit 1)
+	@echo "--- literal integers retain their written digits in text comparisons ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/inttext.cbl -o "$$f" && \
+	 grep -q "CL8'95000000'" "$$f" && \
+	 grep -q "CL4'0   '" "$$f" && \
+	 grep -q "CL4'0000'" "$$f" && \
+	 grep -q "CL3'001'" "$$f"
+	@# A signed literal can have distinct width rules in a text comparison.
+	@./cobc370 $(T)/textsign.cbl -o /dev/null >/dev/null 2>&1; \
+	 rc=$$?; test $$rc -eq 12
 	@echo "--- bad input must be rejected, not silently accepted ---"
 	@# Assert a nonzero exit rather than matching wording, and use fixtures
 	@# that cannot become valid as coverage grows: an undeclared name and a
@@ -67,7 +77,7 @@ test: cobc370
 	@# stale because the next slice implemented the very thing it tested.
 	@for t in bad-undeclared bad-verb bad-duplicate bad-ambiguous bad-vspace \
 	         bad-valoccurs bad-occurs01 bad-addlit \
-	         bad-mergein bad-merge1 bad-mergerel bad-mergekey \
+	         bad-mergein bad-merge1 bad-mergerel bad-mergekey bad-text-fraction \
 	         bad-seglimit bad-onident bad-transform bad-segalter bad-reserved bad-longlit; do \
 	   if ./cobc370 $(T)/$$t.cbl -o /dev/null >/dev/null 2>&1; then \
 	     echo "  $$t ACCEPTED -- it should have been rejected"; exit 1; \
