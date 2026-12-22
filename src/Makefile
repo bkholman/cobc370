@@ -59,6 +59,11 @@ test: cobc370
 	@echo "--- a 40-character MOVE literal is stored whole ---"
 	@grep -q "CL40'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'" $(T)/movelit.asm \
 	    || (echo "MOVELIT constant truncated"; exit 1)
+	@echo "--- an indexed zoned MOVE keeps its direct sender addressable ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/zonedmvc.cbl -o "$$f" && \
+	 awk '/MVC +0\(1,6\),D0000/ { valid = prev ~ /USING WSC0000,/ } \
+	      { prev = $$0 } END { exit !valid }' "$$f"
 	@echo "--- bad input must be rejected, not silently accepted ---"
 	@# Assert a nonzero exit rather than matching wording, and use fixtures
 	@# that cannot become valid as coverage grows: an undeclared name and a
