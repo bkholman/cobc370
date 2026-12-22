@@ -89,6 +89,12 @@ test: cobc370
 	 if [ "$$n" -ne 3 ]; then echo "  bad-multi: expected 3 messages, got $$n"; \
 	   ./cobc370 $(T)/bad-multi.cbl -o /dev/null; exit 1; \
 	 else echo "  bad-multi: 3 messages, then a stop"; fi
+	@echo "--- shallow IFs can fill multiple condition blocks ---"
+	@d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	 for count in 128 129 4096 4097; do \
+	   awk -v count=$$count -f $(T)/manyconds.awk > "$$d/manycond.cbl" && \
+	   ./cobc370 "$$d/manycond.cbl" -o "$$d/manycond.asm" || exit 1; \
+	 done
 	@echo "--- -MMD names the copybooks a compile opened ---"
 	@f=$$(mktemp); ./cobc370 $(T)/copytest.cbl -I $(T) -o /dev/null -MMD -MF $$f -MT copytest.asm; \
 	 d=$$(cat $$f); rm -f $$f; \
