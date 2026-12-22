@@ -11879,6 +11879,21 @@ static void emit_move(const Sym *d, Node *dsub, const Sym *sv, Node *ssub)
             return;
         }
     }
+    if (sv->is_group && !ssub && !var_len(sv) && sv->bytes == 8
+        && !dsub && d->usage == U_COMP && d->is_signed && !d->is_index
+        && d->scale == 0 && d->bytes == 4) {
+        /* IBM OS COBOL compatibility: an eight-byte group sent to this
+         * signed fullword form copies its rightmost four raw bytes. The
+         * source address in R7 keeps +4 valid across a base boundary. */
+        char b[128], fs[64], fd[64];
+        field_ref(sv, NULL, 0, 7, fs, sizeof fs);
+        snprintf(b, sizeof b, "7,%s", fs);
+        asm_line("", "LA", b, "the group address");
+        field_ref(d, NULL, 4, 6, fd, sizeof fd);
+        snprintf(b, sizeof b, "%s,4(7)", fd);
+        asm_line("", "MVC", b, "IBM group MOVE: rightmost four raw bytes");
+        return;
+    }
     if (sv->is_alpha || sv->is_group)
         die("MOVE of an alphanumeric item to a numeric one is legal but not "
             "implemented yet -- the characters would have to be packed");

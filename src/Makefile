@@ -59,6 +59,11 @@ test: cobc370
 	@echo "--- a 40-character MOVE literal is stored whole ---"
 	@grep -q "CL40'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'" $(T)/movelit.asm \
 	    || (echo "MOVELIT constant truncated"; exit 1)
+	@echo "--- IBM group MOVE to a signed fullword copies the raw suffix ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/groupcomp.cbl -o "$$f" && \
+	 test "$$(grep -c 'MVC .*4(7).*IBM group MOVE' "$$f")" -eq 2 && \
+	 grep -q 'CVB *2,DWK.*packed -> binary' "$$f"
 	@echo "--- bad input must be rejected, not silently accepted ---"
 	@# Assert a nonzero exit rather than matching wording, and use fixtures
 	@# that cannot become valid as coverage grows: an undeclared name and a
