@@ -89,6 +89,15 @@ test: cobc370
 	 if [ "$$n" -ne 3 ]; then echo "  bad-multi: expected 3 messages, got $$n"; \
 	   ./cobc370 $(T)/bad-multi.cbl -o /dev/null; exit 1; \
 	 else echo "  bad-multi: 3 messages, then a stop"; fi
+	@echo "--- shallow expressions can fill more than one node block ---"
+	@d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	 for count in 128 129 4096 4097 32768; do \
+	   awk -v count=$$count -f $(T)/manynodes.awk > "$$d/manynode.cbl" && \
+	   ./cobc370 "$$d/manynode.cbl" -o "$$d/manynode.asm" || exit 1; \
+	 done; \
+	 awk -v count=32769 -f $(T)/manynodes.awk > "$$d/manynode.cbl"; \
+	 ./cobc370 "$$d/manynode.cbl" -o "$$d/manynode.asm" 2> "$$d/manynode.log"; \
+	 rc=$$?; test $$rc -eq 16 && grep -q 'too many expression nodes' "$$d/manynode.log"
 	@echo "--- -MMD names the copybooks a compile opened ---"
 	@f=$$(mktemp); ./cobc370 $(T)/copytest.cbl -I $(T) -o /dev/null -MMD -MF $$f -MT copytest.asm; \
 	 d=$$(cat $$f); rm -f $$f; \
