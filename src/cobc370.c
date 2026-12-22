@@ -1459,7 +1459,7 @@ static int para_index(const char *n)
     return -1;
 }
 
-#define MAXSTMT 32768
+#define MAXSTMT 49152
 #define STMTS_PER_BLOCK 128
 static Stmt *stmt_blocks[MAXSTMT / STMTS_PER_BLOCK];
 

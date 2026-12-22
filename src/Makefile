@@ -97,12 +97,12 @@ test: cobc370
 	 done; echo "  -MMD: copytest.asm depends on its three copybooks"
 	@echo "--- more than 4,096 statements compile without moving the IR ---"
 	@d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
-	 for count in 127 128 129 4096 4097 12000 32768; do \
+	 for count in 127 128 129 4096 4097 12000 32768 32769 40000 49152; do \
 	   awk -v count=$$count -f $(T)/manystmts.awk > "$$d/large.cbl" && \
 	   ./cobc370 "$$d/large.cbl" -s -o "$$d/large.asm" && \
 	   grep -q 'a binary constant' "$$d/large.asm" || exit 1; \
 	 done; \
-	 awk -v count=32769 -f $(T)/manystmts.awk > "$$d/large.cbl"; \
+	 awk -v count=49153 -f $(T)/manystmts.awk > "$$d/large.cbl"; \
 	 ./cobc370 "$$d/large.cbl" -s -o "$$d/large.asm" 2> "$$d/large.log"; \
 	 rc=$$?; test $$rc -eq 16 && grep -q 'too many statements' "$$d/large.log"
 	@if command -v python3 >/dev/null 2>&1; then python3 -I ../bin/cobc-manual check; \

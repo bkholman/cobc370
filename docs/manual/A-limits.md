@@ -74,7 +74,7 @@ the next line.
 | What | Limit |
 |---|---|
 | Paragraphs and sections | 1024 |
-| Internal statement entries, including paragraph markers and generated operations | 32768, subject to compiler storage |
+| Internal statement entries, including paragraph markers and generated operations | 49152, subject to compiler storage |
 | Conditions | 4096 |
 | `PERFORM` statements | 16384 |
 | Declarative sections; files named in one `USE` | 16; 8 |
