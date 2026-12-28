@@ -98,6 +98,15 @@ test: cobc370
 	@echo "--- a 40-character MOVE literal is stored whole ---"
 	@grep -q "CL40'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'" $(T)/movelit.asm \
 	    || (echo "MOVELIT constant truncated"; exit 1)
+	@echo "--- indexed COMP stores preserve the value across subscript conversion ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/idxstore.cbl -o "$$f" && \
+	 awk '/MVC +0\([24],6\),DWK/ { \
+	        if (before !~ /LA +6,.*element address/ || \
+	            ($$2 ~ /^0\(4/ && prev !~ /ST +2,DWK/) || \
+	            ($$2 ~ /^0\(2/ && prev !~ /STH +2,DWK/)) bad = 1; \
+	        ++stores } { before = prev; prev = $$0 } \
+	      END { exit (bad || stores != 5) }' "$$f"
 	@echo "--- both short-circuit joins reload the data bases before comparing ---"
 	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
 	 ./cobc370 $(T)/basejoin.cbl -o "$$f" && \
