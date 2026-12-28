@@ -107,6 +107,13 @@ test: cobc370
 	            ($$2 ~ /^0\(2/ && prev !~ /STH +2,DWK/)) bad = 1; \
 	        ++stores } { before = prev; prev = $$0 } \
 	      END { exit (bad || stores != 5) }' "$$f"
+	@echo "--- IBM group MOVE to signed fullword is opt-in ---"
+	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
+	 ./cobc370 $(T)/groupcomp.cbl -o "$$f" && \
+	 test "$$(grep -c 'MVC *D[0-9]*(4),D[0-9]* *alphanumeric move' "$$f")" -eq 2 && \
+	 ./cobc370 $(T)/groupcomp.cbl --ibm-group-fullword -o "$$f" && \
+	 test "$$(grep -c 'MVC .*4(7).*IBM group MOVE' "$$f")" -eq 2 && \
+	 grep -q 'CVB *2,DWK.*packed -> binary' "$$f"
 	@echo "--- both short-circuit joins reload the data bases before comparing ---"
 	@f=$$(mktemp); trap 'rm -f "$$f"' EXIT; \
 	 ./cobc370 $(T)/basejoin.cbl -o "$$f" && \

@@ -9168,6 +9168,7 @@ static void gen_rescale(const char *wk, int from, int to)
 static int *linetab;            /* one for each statement, so none is left out */
 static int nlinetab, linetab_wide;  /* wide: a line number passes a halfword */
 static int gen_lines = 1;      /* -s turns it off */
+static int ibm_group_fullword;  /* --ibm-group-fullword enables it */
 
 
 static int gen_edited_labels;
@@ -13396,6 +13397,20 @@ static void emit_move(const Sym *d, Node *dsub, const Sym *sv, Node *ssub)
         }
     }
     if (sv->is_group) {
+        if (ibm_group_fullword && !ssub && !var_len(sv) && sv->bytes == 8
+            && !dsub && d->usage == U_COMP && d->is_signed && !d->is_index
+            && d->scale == 0 && d->bytes == 4) {
+            /* Match the observed IBM OS COBOL MOVE for this exact layout.
+             * Use R7 for the source so +4 can cross a base window. */
+            char b[128], fs[64], fd[64];
+            field_ref(sv, NULL, 0, 7, fs, sizeof fs);
+            snprintf(b, sizeof b, "7,%s", fs);
+            asm_line("", "LA", b, "the group address");
+            field_ref(d, NULL, 4, 6, fd, sizeof fd);
+            snprintf(b, sizeof b, "%s,4(7)", fd);
+            asm_line("", "MVC", b, "IBM group MOVE: rightmost four raw bytes");
+            return;
+        }
         /* A group MOVE is alphanumeric whatever the receiver is (II-75):
          * the characters from the left, space filled or truncated on the
          * right, no conversion. IKFCBL00 does that for unsigned DISPLAY and
@@ -19649,6 +19664,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-MT") && i + 1 < argc) dep_target = argv[++i];
         else if (!strcmp(argv[i], "-MP")) dep_phony = 1;
         else if (!strcmp(argv[i], "-s")) gen_lines = 0;
+        else if (!strcmp(argv[i], "--ibm-group-fullword")) ibm_group_fullword = 1;
         else if (!strcmp(argv[i], "-I") && i + 1 < argc) { if (ncopy_dirs < 16) copy_dirs[ncopy_dirs++] = argv[++i]; }
         else if (!strncmp(argv[i], "-I", 2) && argv[i][2]) { if (ncopy_dirs < 16) copy_dirs[ncopy_dirs++] = argv[i] + 2; }
         else in = argv[i];
@@ -19668,8 +19684,11 @@ int main(int argc, char **argv)
 #endif
         if (sl) snprintf(src_dir, sizeof src_dir, "%.*s", (int)(sl - in), in);
     }
-    if (!in) { fprintf(stderr, "usage: cobc370 prog.cbl [-o prog.asm] [-s] [-I dir]... [-MMD [-MF f] [-MT t] [-MP]]\n"
+    if (!in) { fprintf(stderr, "usage: cobc370 prog.cbl [-o prog.asm] [-s] [-I dir]...\n"
+                       "                    [--ibm-group-fullword] [-MMD [-MF f] [-MT t] [-MP]]\n"
                        "  -s      strip the line table and program-check exit\n"
+                       "  --ibm-group-fullword  MOVE a fixed eight-byte group's last four raw\n"
+                       "                        bytes into an unscaled signed COMP fullword\n"
                        "  -I dir  a directory to find COPY text in (repeatable)\n"
                        "  -MMD    write a make rule: the output depends on the source and the\n"
                        "          copybooks it opened; -MF names the file (default: the output\n"
